@@ -100,6 +100,50 @@ func TestOpenRejectsSuperuserRuntimeDSN(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsSessionUserOverlay(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Ensure roles exist so SET ROLE verdict_app succeeds for a privileged login.
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	overlay, err := dsnWithRoleOption(cfg.AdminDSN, "verdict_app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Confirm the overlay yields current_user=verdict_app while session_user stays privileged.
+	probe, err := pgxpool.New(ctx, overlay)
+	if err != nil {
+		t.Fatalf("open overlay DSN: %v", err)
+	}
+	var currentUser, sessionUser string
+	if err := probe.QueryRow(ctx, `SELECT current_user, session_user`).Scan(&currentUser, &sessionUser); err != nil {
+		probe.Close()
+		t.Fatal(err)
+	}
+	probe.Close()
+	if currentUser != "verdict_app" {
+		t.Fatalf("overlay current_user: got %q want verdict_app", currentUser)
+	}
+	if sessionUser == "verdict_app" {
+		t.Fatal("overlay session_user unexpectedly equals verdict_app; test cannot exercise SET ROLE rejection")
+	}
+
+	bad := cfg
+	bad.AppDSN = overlay
+	if _, err := Open(ctx, bad); err == nil {
+		t.Fatal("expected Open to reject session_user overlay (privileged login + SET ROLE verdict_app)")
+	}
+}
+
 func TestConcurrentOpen(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
@@ -745,6 +789,24 @@ func dsnWithDatabase(dsn, dbName string) (string, error) {
 		return "", err
 	}
 	u.Path = "/" + dbName
+	return u.String(), nil
+}
+
+// dsnWithRoleOption appends libpq options=-c role=<role> so current_user becomes
+// the named role while session_user remains the authenticated login identity.
+func dsnWithRoleOption(dsn, role string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	// libpq options must keep a real space before the GUC name. url.Values.Encode
+	// turns spaces into "+", which Postgres then treats as part of the GUC name.
+	opt := "options=-c%20role%3D" + url.PathEscape(role)
+	if u.RawQuery == "" {
+		u.RawQuery = opt
+	} else {
+		u.RawQuery += "&" + opt
+	}
 	return u.String(), nil
 }
 

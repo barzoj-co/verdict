@@ -27,7 +27,12 @@ tsp-output/
 .env
 .env.*
 !.env.example
+deploy/.env
 *.pem
+
+# Database dumps / deploy backups (never commit)
+deploy/backups/
+*.sql.gz
 
 # Test artifacts
 junit.xml

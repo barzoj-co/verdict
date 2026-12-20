@@ -2,17 +2,22 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // EnsureRoles creates verdict_migrator and verdict_app (non-superuser) and grants CONNECT.
 // Passwords are set only when a role is created. Existing roles are never rewritten on boot.
-// Requires AdminDSN with superuser or CREATEROLE privilege.
-// Installing pg_trgm additionally requires CREATE on the database (typically superuser or owner).
+//
+// AdminDSN must be a superuser, or the database and schema public owner with CREATEROLE.
+// CREATEROLE alone is not enough: GRANT CONNECT ON DATABASE, GRANT on schema public, and
+// CREATE EXTENSION pg_trgm require ownership (or superuser). When CONNECT/schema privileges
+// are already present, EnsureRoles continues even if the admin cannot re-GRANT them.
 func EnsureRoles(ctx context.Context, cfg Config) error {
 	if cfg.AdminDSN == "" {
 		return fmt.Errorf("postgres: admin DSN is required to ensure roles")
@@ -32,7 +37,7 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("postgres: inspect admin role: %w", err)
 	}
 	if !canCreateRole {
-		return fmt.Errorf("postgres: admin DSN must be a CREATEROLE or superuser connection to bootstrap roles")
+		return fmt.Errorf("postgres: admin DSN must be a superuser, or database+schema owner with CREATEROLE, to bootstrap roles")
 	}
 
 	var migratorExists, appExists bool
@@ -83,17 +88,17 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 		}
 	}
 
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO verdict_migrator`, pgxQuoteIdent(dbName))); err != nil {
-		return fmt.Errorf("postgres: grant migrator connect: %w", err)
+	if err := grantConnectOrOK(ctx, pool, dbName, "verdict_migrator"); err != nil {
+		return err
 	}
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO verdict_app`, pgxQuoteIdent(dbName))); err != nil {
-		return fmt.Errorf("postgres: grant app connect: %w", err)
+	if err := grantConnectOrOK(ctx, pool, dbName, "verdict_app"); err != nil {
+		return err
 	}
-	if _, err := pool.Exec(ctx, `GRANT CREATE, USAGE ON SCHEMA public TO verdict_migrator`); err != nil {
-		return fmt.Errorf("postgres: grant migrator schema: %w", err)
+	if err := grantSchemaOrOK(ctx, pool, "verdict_migrator", true); err != nil {
+		return err
 	}
-	if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`); err != nil {
-		return fmt.Errorf("postgres: grant app schema: %w", err)
+	if err := grantSchemaOrOK(ctx, pool, "verdict_app", false); err != nil {
+		return err
 	}
 	if err := ensureHelperRoles(ctx, pool); err != nil {
 		return err
@@ -235,6 +240,64 @@ func requireExtensions(ctx context.Context, dsn string) error {
 		return fmt.Errorf("postgres: extension pg_trgm not installed; set VERDICT_ADMIN_DATABASE_URL so bootstrap can install it")
 	}
 	return nil
+}
+
+// grantConnectOrOK grants CONNECT on the database. If the admin lacks privilege to
+// GRANT but the role already has CONNECT, bootstrap continues.
+func grantConnectOrOK(ctx context.Context, pool *pgxpool.Pool, dbName, role string) error {
+	_, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO %s`, pgxQuoteIdent(dbName), pgxQuoteIdent(role)))
+	if err == nil {
+		return nil
+	}
+	if !isInsufficientPrivilege(err) {
+		return fmt.Errorf("postgres: grant %s connect: %w", role, err)
+	}
+	var hasConnect bool
+	if qerr := pool.QueryRow(ctx, `
+		SELECT has_database_privilege($1, $2, 'CONNECT')`, role, dbName).Scan(&hasConnect); qerr != nil {
+		return fmt.Errorf("postgres: check %s connect privilege: %w", role, qerr)
+	}
+	if hasConnect {
+		return nil
+	}
+	return fmt.Errorf("postgres: grant %s connect: admin DSN needs superuser or database ownership (CREATEROLE alone cannot GRANT CONNECT): %w", role, err)
+}
+
+// grantSchemaOrOK grants USAGE (and optionally CREATE) on schema public. If the
+// admin lacks privilege to GRANT but the role already has the needed privileges,
+// bootstrap continues.
+func grantSchemaOrOK(ctx context.Context, pool *pgxpool.Pool, role string, withCreate bool) error {
+	stmt := `GRANT USAGE ON SCHEMA public TO ` + pgxQuoteIdent(role)
+	if withCreate {
+		stmt = `GRANT CREATE, USAGE ON SCHEMA public TO ` + pgxQuoteIdent(role)
+	}
+	_, err := pool.Exec(ctx, stmt)
+	if err == nil {
+		return nil
+	}
+	if !isInsufficientPrivilege(err) {
+		return fmt.Errorf("postgres: grant %s schema: %w", role, err)
+	}
+	var hasUsage, hasCreate bool
+	if qerr := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'USAGE')`, role).Scan(&hasUsage); qerr != nil {
+		return fmt.Errorf("postgres: check %s schema USAGE: %w", role, qerr)
+	}
+	if withCreate {
+		if qerr := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); qerr != nil {
+			return fmt.Errorf("postgres: check %s schema CREATE: %w", role, qerr)
+		}
+	} else {
+		hasCreate = true
+	}
+	if hasUsage && hasCreate {
+		return nil
+	}
+	return fmt.Errorf("postgres: grant %s schema: admin DSN needs superuser or schema public ownership (CREATEROLE alone cannot GRANT on schema): %w", role, err)
+}
+
+func isInsufficientPrivilege(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "42501"
 }
 
 func quoteLiteral(v string) string {
