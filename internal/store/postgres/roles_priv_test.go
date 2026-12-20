@@ -81,9 +81,16 @@ func TestGrantConnectOrOK(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("grant succeeds", func(t *testing.T) {
-		db := &fakePrivDB{}
+		db := &fakePrivDB{queryRows: []fakePrivRow{{vals: []any{true}}}}
 		if err := grantConnectOrOK(ctx, db, "verdict", "verdict_app"); err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	t.Run("grant warns but connect missing", func(t *testing.T) {
+		db := &fakePrivDB{queryRows: []fakePrivRow{{vals: []any{false}}}}
+		if err := grantConnectOrOK(ctx, db, "verdict", "verdict_app"); err == nil {
+			t.Fatal("expected error when CONNECT is still missing")
 		}
 	})
 
@@ -124,9 +131,22 @@ func TestGrantSchemaOrOK(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("grant succeeds", func(t *testing.T) {
-		db := &fakePrivDB{}
+		db := &fakePrivDB{queryRows: []fakePrivRow{
+			{vals: []any{true}},
+			{vals: []any{true}},
+		}}
 		if err := grantSchemaOrOK(ctx, db, "verdict_auth", true); err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	t.Run("grant warns but create missing", func(t *testing.T) {
+		db := &fakePrivDB{queryRows: []fakePrivRow{
+			{vals: []any{true}},
+			{vals: []any{false}},
+		}}
+		if err := grantSchemaOrOK(ctx, db, "verdict_migrator", true); err == nil {
+			t.Fatal("expected error when CREATE is still missing")
 		}
 	})
 
@@ -186,9 +206,16 @@ func TestRevokeSchemaCreateOrOK(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("revoke succeeds", func(t *testing.T) {
-		db := &fakePrivDB{}
+		db := &fakePrivDB{queryRows: []fakePrivRow{{vals: []any{false}}}}
 		if err := revokeSchemaCreateOrOK(ctx, db, "verdict_auth"); err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	t.Run("revoke warns but create still present", func(t *testing.T) {
+		db := &fakePrivDB{queryRows: []fakePrivRow{{vals: []any{true}}}}
+		if err := revokeSchemaCreateOrOK(ctx, db, "verdict_auth"); err == nil {
+			t.Fatal("expected error when CREATE is still present")
 		}
 	})
 
@@ -222,7 +249,7 @@ func TestGrantRoleMembershipOrOK(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("grant succeeds", func(t *testing.T) {
-		db := &fakePrivDB{}
+		db := &fakePrivDB{queryRows: []fakePrivRow{{vals: []any{true}}}}
 		if err := grantRoleMembershipOrOK(ctx, db, "verdict_migrator", "verdict_auth"); err != nil {
 			t.Fatal(err)
 		}

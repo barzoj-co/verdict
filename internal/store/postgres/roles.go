@@ -159,13 +159,21 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
 
 // helperRolesNeedSchemaCreate is true until the auth-helper migration chain that
 // requires schema CREATE on the helper roles has finished (currently through 006).
+//
+// schema_migrations is owned by verdict_migrator, so a CREATEROLE admin that is
+// not the table owner cannot SELECT it. information_schema also hides tables the
+// caller cannot access. Detect the table via pg_catalog; if SELECT is denied,
+// treat CREATE as still required only when a helper currently holds it.
 func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	var hasTable bool
 	if err := pool.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1
-			FROM information_schema.tables
-			WHERE table_schema = 'public' AND table_name = 'schema_migrations'
+			FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'public'
+			  AND c.relname = 'schema_migrations'
+			  AND c.relkind = 'r'
 		)`).Scan(&hasTable); err != nil {
 		return false, fmt.Errorf("postgres: check schema_migrations for helper CREATE: %w", err)
 	}
@@ -173,13 +181,33 @@ func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool,
 		return true, nil
 	}
 	var applied bool
-	if err := pool.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM schema_migrations WHERE version = '006_auth_audit_lock.sql'
-		)`).Scan(&applied); err != nil {
+		)`).Scan(&applied)
+	if err == nil {
+		return !applied, nil
+	}
+	if !isInsufficientPrivilege(err) {
 		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
 	}
-	return !applied, nil
+	for _, role := range []string{"verdict_auth", "verdict_operator"} {
+		var exists bool
+		if qerr := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); qerr != nil {
+			return false, fmt.Errorf("postgres: check role %s for helper CREATE: %w", role, qerr)
+		}
+		if !exists {
+			return true, nil
+		}
+		var hasCreate bool
+		if qerr := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); qerr != nil {
+			return false, fmt.Errorf("postgres: check %s schema CREATE for helper bootstrap: %w", role, qerr)
+		}
+		if hasCreate {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // EnsureHelperRoles creates NOLOGIN verdict_auth / verdict_operator via AdminDSN.
@@ -248,14 +276,12 @@ type privilegeDB interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// grantConnectOrOK grants CONNECT on the database. If the admin lacks privilege to
-// GRANT but the role already has CONNECT, bootstrap continues.
+// grantConnectOrOK grants CONNECT on the database. PostgreSQL may return success
+// with "no privileges were granted" when the admin cannot GRANT; bootstrap then
+// continues only if CONNECT is already present.
 func grantConnectOrOK(ctx context.Context, db privilegeDB, dbName, role string) error {
 	_, err := db.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO %s`, pgxQuoteIdent(dbName), pgxQuoteIdent(role)))
-	if err == nil {
-		return nil
-	}
-	if !isInsufficientPrivilege(err) {
+	if err != nil && !isInsufficientPrivilege(err) {
 		return fmt.Errorf("postgres: grant %s connect: %w", role, err)
 	}
 	var hasConnect bool
@@ -266,22 +292,22 @@ func grantConnectOrOK(ctx context.Context, db privilegeDB, dbName, role string) 
 	if hasConnect {
 		return nil
 	}
-	return fmt.Errorf("postgres: grant %s connect: admin DSN needs superuser or database ownership (CREATEROLE alone cannot GRANT CONNECT): %w", role, err)
+	if err != nil {
+		return fmt.Errorf("postgres: grant %s connect: admin DSN needs superuser or database ownership (CREATEROLE alone cannot GRANT CONNECT): %w", role, err)
+	}
+	return fmt.Errorf("postgres: grant %s connect: privilege missing after GRANT; admin DSN needs superuser or database ownership (CREATEROLE alone cannot GRANT CONNECT)", role)
 }
 
-// grantSchemaOrOK grants USAGE (and optionally CREATE) on schema public. If the
-// admin lacks privilege to GRANT but the role already has the needed privileges,
-// bootstrap continues.
+// grantSchemaOrOK grants USAGE (and optionally CREATE) on schema public.
+// PostgreSQL may return success with "no privileges were granted" when the admin
+// cannot GRANT; bootstrap then continues only if the needed privileges already exist.
 func grantSchemaOrOK(ctx context.Context, db privilegeDB, role string, withCreate bool) error {
 	stmt := `GRANT USAGE ON SCHEMA public TO ` + pgxQuoteIdent(role)
 	if withCreate {
 		stmt = `GRANT CREATE, USAGE ON SCHEMA public TO ` + pgxQuoteIdent(role)
 	}
 	_, err := db.Exec(ctx, stmt)
-	if err == nil {
-		return nil
-	}
-	if !isInsufficientPrivilege(err) {
+	if err != nil && !isInsufficientPrivilege(err) {
 		return fmt.Errorf("postgres: grant %s schema: %w", role, err)
 	}
 	var hasUsage, hasCreate bool
@@ -298,17 +324,18 @@ func grantSchemaOrOK(ctx context.Context, db privilegeDB, role string, withCreat
 	if hasUsage && hasCreate {
 		return nil
 	}
-	return fmt.Errorf("postgres: grant %s schema: admin DSN needs superuser or schema public ownership (CREATEROLE alone cannot GRANT on schema): %w", role, err)
+	if err != nil {
+		return fmt.Errorf("postgres: grant %s schema: admin DSN needs superuser or schema public ownership (CREATEROLE alone cannot GRANT on schema): %w", role, err)
+	}
+	return fmt.Errorf("postgres: grant %s schema: privilege missing after GRANT; admin DSN needs superuser or schema public ownership (CREATEROLE alone cannot GRANT on schema)", role)
 }
 
-// revokeSchemaCreateOrOK revokes CREATE on schema public. If the admin cannot
-// REVOKE but the role already lacks CREATE, bootstrap continues.
+// revokeSchemaCreateOrOK revokes CREATE on schema public. PostgreSQL may return
+// success with "no privileges could be revoked" when the admin cannot REVOKE;
+// bootstrap continues only if CREATE is already absent.
 func revokeSchemaCreateOrOK(ctx context.Context, db privilegeDB, role string) error {
 	_, err := db.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM `+pgxQuoteIdent(role))
-	if err == nil {
-		return nil
-	}
-	if !isInsufficientPrivilege(err) {
+	if err != nil && !isInsufficientPrivilege(err) {
 		return fmt.Errorf("postgres: revoke %s schema CREATE: %w", role, err)
 	}
 	var hasCreate bool
@@ -318,17 +345,17 @@ func revokeSchemaCreateOrOK(ctx context.Context, db privilegeDB, role string) er
 	if !hasCreate {
 		return nil
 	}
-	return fmt.Errorf("postgres: revoke %s schema CREATE: admin DSN needs superuser or schema public ownership (CREATEROLE alone cannot REVOKE on schema): %w", role, err)
+	if err != nil {
+		return fmt.Errorf("postgres: revoke %s schema CREATE: admin DSN needs superuser or schema public ownership (CREATEROLE alone cannot REVOKE on schema): %w", role, err)
+	}
+	return fmt.Errorf("postgres: revoke %s schema CREATE: privilege still present after REVOKE; admin DSN needs superuser or schema public ownership (CREATEROLE alone cannot REVOKE on schema)", role)
 }
 
-// grantRoleMembershipOrOK grants role membership. If the admin cannot GRANT but
-// the member already has the role, bootstrap continues.
+// grantRoleMembershipOrOK grants role membership. If GRANT is denied or has no
+// effect, bootstrap continues only when the member already has the role.
 func grantRoleMembershipOrOK(ctx context.Context, db privilegeDB, member, role string) error {
 	_, err := db.Exec(ctx, fmt.Sprintf(`GRANT %s TO %s`, pgxQuoteIdent(role), pgxQuoteIdent(member)))
-	if err == nil {
-		return nil
-	}
-	if !isInsufficientPrivilege(err) {
+	if err != nil && !isInsufficientPrivilege(err) && !isRoleGrantDenied(err) {
 		return fmt.Errorf("postgres: grant %s to %s: %w", role, member, err)
 	}
 	var isMember bool
@@ -338,7 +365,19 @@ func grantRoleMembershipOrOK(ctx context.Context, db privilegeDB, member, role s
 	if isMember {
 		return nil
 	}
-	return fmt.Errorf("postgres: grant %s to %s: admin DSN needs superuser or role admin option: %w", role, member, err)
+	if err != nil {
+		return fmt.Errorf("postgres: grant %s to %s: admin DSN needs superuser or role admin option: %w", role, member, err)
+	}
+	return fmt.Errorf("postgres: grant %s to %s: membership missing after GRANT; admin DSN needs superuser or role admin option", role, member)
+}
+
+func isRoleGrantDenied(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	// Role GRANT denials may use 42501 or a generic permission error depending on version.
+	return pgErr.Code == "42501" || strings.Contains(strings.ToLower(pgErr.Message), "permission denied to grant role")
 }
 
 func isInsufficientPrivilege(err error) bool {

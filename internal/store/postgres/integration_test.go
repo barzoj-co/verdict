@@ -260,6 +260,9 @@ func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
 			return
 		}
 		defer cleanup.Close()
+		if _, err := cleanup.Exec(context.Background(), `DROP OWNED BY `+pgxQuoteIdent(role)); err != nil {
+			t.Errorf("drop owned by %s: %v", role, err)
+		}
 		if _, err := cleanup.Exec(context.Background(), `DROP ROLE IF EXISTS `+pgxQuoteIdent(role)); err != nil {
 			t.Errorf("drop role %s: %v", role, err)
 		}
@@ -278,13 +281,32 @@ func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
 	}
 	defer limitedPool.Close()
 
-	// Direct schema GRANT must fail for a non-owner CREATEROLE admin.
-	_, grantErr := limitedPool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`)
-	if grantErr == nil {
-		t.Fatal("expected limited CREATEROLE admin to lack schema GRANT privilege")
+	// Non-owner CREATEROLE admins cannot confer CREATE on schema public.
+	// PostgreSQL may WARN and still return success, so assert the privilege itself.
+	probe := "boot_grant_probe_" + uuid.NewString()[:8]
+	if _, err := adminPool.Exec(ctx, `CREATE ROLE `+pgxQuoteIdent(probe)+` NOLOGIN`); err != nil {
+		t.Fatalf("create grant probe role: %v", err)
 	}
-	if !isInsufficientPrivilege(grantErr) {
-		t.Fatalf("expected 42501 from limited GRANT, got: %v", grantErr)
+	t.Cleanup(func() {
+		cleanup, err := pgxpool.New(context.Background(), cfg.AdminDSN)
+		if err != nil {
+			t.Errorf("cleanup pool: %v", err)
+			return
+		}
+		defer cleanup.Close()
+		if _, err := cleanup.Exec(context.Background(), `DROP ROLE IF EXISTS `+pgxQuoteIdent(probe)); err != nil {
+			t.Errorf("drop probe role %s: %v", probe, err)
+		}
+	})
+	if _, err := limitedPool.Exec(ctx, `GRANT CREATE ON SCHEMA public TO `+pgxQuoteIdent(probe)); err != nil && !isInsufficientPrivilege(err) {
+		t.Fatalf("limited GRANT CREATE: %v", err)
+	}
+	var probeCreate bool
+	if err := adminPool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, probe).Scan(&probeCreate); err != nil {
+		t.Fatal(err)
+	}
+	if probeCreate {
+		t.Fatal("expected limited CREATEROLE admin not to confer schema CREATE")
 	}
 	if err := grantConnectOrOK(ctx, limitedPool, dbName, "verdict_app"); err != nil {
 		t.Fatalf("grantConnectOrOK fallback: %v", err)
