@@ -68,6 +68,12 @@ func TestParseRobotLongNameAndStatus(t *testing.T) {
       <test name="Later">
         <status status="SKIP">not ready</status>
       </test>
+      <test name="Deferred">
+        <status status="NOT_RUN"/>
+      </test>
+      <test name="Weird">
+        <status status="UNKNOWN"/>
+      </test>
     </suite>
   </suite>
 </robot>`
@@ -88,6 +94,121 @@ func TestParseRobotLongNameAndStatus(t *testing.T) {
 	if e := byKey["Root.Sub.Later"]; e.Status != "skipped" {
 		t.Fatalf("skip: %+v", e)
 	}
+	if e := byKey["Root.Sub.Deferred"]; e.Status != "skipped" {
+		t.Fatalf("not_run: %+v", e)
+	}
+	if e := byKey["Root.Sub.Weird"]; e.Status != "failed" {
+		t.Fatalf("unknown status defaults to failed: %+v", e)
+	}
+}
+
+func TestParseRobotStatusMappingCaseInsensitive(t *testing.T) {
+	payload := `<?xml version="1.0"?>
+<robot>
+  <suite name="S">
+    <test name="a"><status status="pass"/></test>
+    <test name="b"><status status="Fail"/></test>
+    <test name="c"><status status="skip"/></test>
+    <test name="d"><status status="not_run"/></test>
+    <test name="e"><status status=""/></test>
+  </suite>
+</robot>`
+	res, err := ingest.ParseRobot([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"S.a": "passed",
+		"S.b": "failed",
+		"S.c": "skipped",
+		"S.d": "skipped",
+		"S.e": "failed",
+	}
+	for _, e := range res.Entries {
+		if got := e.Status; got != want[e.AutomationKey] {
+			t.Fatalf("%s: status=%q want %q", e.AutomationKey, got, want[e.AutomationKey])
+		}
+	}
+}
+
+func TestParseRobotDurationElapsedAndElapsedtime(t *testing.T) {
+	payload := `<?xml version="1.0"?>
+<robot>
+  <suite name="Dur">
+    <test name="modern"><status status="PASS" elapsed="1.5"/></test>
+    <test name="legacy"><status status="PASS" elapsedtime="2500"/></test>
+    <test name="prefer_elapsed"><status status="PASS" elapsed="0.25" elapsedtime="9999"/></test>
+    <test name="zero_elapsed"><status status="PASS" elapsed="0"/></test>
+    <test name="zero_elapsedtime"><status status="PASS" elapsedtime="0"/></test>
+    <test name="empty_both"><status status="PASS" elapsed="" elapsedtime=""/></test>
+    <test name="bad_elapsed_good_legacy"><status status="PASS" elapsed="not-a-number" elapsedtime="120"/></test>
+    <test name="bad_elapsedtime"><status status="PASS" elapsedtime="1.5ms"/></test>
+    <test name="negative_elapsed"><status status="PASS" elapsed="-2"/></test>
+    <test name="negative_elapsed_with_legacy"><status status="PASS" elapsed="-2" elapsedtime="120"/></test>
+    <test name="negative_elapsedtime"><status status="PASS" elapsedtime="-50"/></test>
+    <test name="no_duration"><status status="SKIP"/></test>
+    <test name="nan_alone"><status status="PASS" elapsed="NaN"/></test>
+    <test name="inf_alone"><status status="PASS" elapsed="Inf"/></test>
+    <test name="pinf_alone"><status status="PASS" elapsed="+Inf"/></test>
+    <test name="ninf_alone"><status status="PASS" elapsed="-Inf"/></test>
+    <test name="huge_alone"><status status="PASS" elapsed="1e20"/></test>
+    <test name="junk_alone"><status status="PASS" elapsed="1.5 junk"/></test>
+    <test name="nan_fallback"><status status="PASS" elapsed="NaN" elapsedtime="100"/></test>
+    <test name="inf_fallback"><status status="PASS" elapsed="Inf" elapsedtime="100"/></test>
+    <test name="pinf_fallback"><status status="PASS" elapsed="+Inf" elapsedtime="100"/></test>
+    <test name="ninf_fallback"><status status="PASS" elapsed="-Inf" elapsedtime="100"/></test>
+    <test name="huge_fallback"><status status="PASS" elapsed="1e20" elapsedtime="100"/></test>
+    <test name="junk_fallback"><status status="PASS" elapsed="1.5 junk" elapsedtime="100"/></test>
+  </suite>
+</robot>`
+	res, err := ingest.ParseRobot([]byte(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	byKey := map[string]ingest.Entry{}
+	for _, e := range res.Entries {
+		byKey[e.AutomationKey] = e
+	}
+
+	assertDur := func(key string, want int64) {
+		t.Helper()
+		e := byKey[key]
+		if e.DurationMs == nil || *e.DurationMs != want {
+			t.Fatalf("%s: duration=%v want %d", key, e.DurationMs, want)
+		}
+	}
+	assertNoDur := func(key string) {
+		t.Helper()
+		e := byKey[key]
+		if e.DurationMs != nil {
+			t.Fatalf("%s: expected nil duration, got %d", key, *e.DurationMs)
+		}
+	}
+
+	assertDur("Dur.modern", 1500)
+	assertDur("Dur.legacy", 2500)
+	assertDur("Dur.prefer_elapsed", 250) // elapsed wins over elapsedtime
+	assertDur("Dur.zero_elapsed", 0)
+	assertDur("Dur.zero_elapsedtime", 0)
+	assertNoDur("Dur.empty_both")
+	assertDur("Dur.bad_elapsed_good_legacy", 120) // fall back when elapsed is unusable
+	assertNoDur("Dur.bad_elapsedtime")
+	assertDur("Dur.negative_elapsed", 0)             // negative elapsed clamps to 0
+	assertDur("Dur.negative_elapsed_with_legacy", 0) // clamp is usable; no fallback
+	assertDur("Dur.negative_elapsedtime", 0)
+	assertNoDur("Dur.no_duration")
+	assertNoDur("Dur.nan_alone")
+	assertNoDur("Dur.inf_alone")
+	assertNoDur("Dur.pinf_alone")
+	assertNoDur("Dur.ninf_alone")
+	assertNoDur("Dur.huge_alone")
+	assertNoDur("Dur.junk_alone")
+	assertDur("Dur.nan_fallback", 100)
+	assertDur("Dur.inf_fallback", 100)
+	assertDur("Dur.pinf_fallback", 100)
+	assertDur("Dur.ninf_fallback", 100)
+	assertDur("Dur.huge_fallback", 100)
+	assertDur("Dur.junk_fallback", 100)
 }
 
 func TestCollapseDuplicatesWorstWins(t *testing.T) {
