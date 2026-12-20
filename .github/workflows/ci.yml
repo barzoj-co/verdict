@@ -157,8 +157,8 @@ jobs:
             e2e-gotest.stderr
           if-no-files-found: ignore
       - name: Ingest E2E JUnit into Verdict (non-fatal)
-        # Secrets stay step-scoped; script skips cleanly when unset (forks / empty secrets).
-        if: always()
+        # Secrets stay step-scoped; skip the step when unset (forks / empty secrets).
+        if: always() && env.VERDICT_API_URL != '' && env.VERDICT_CI_TOKEN != ''
         continue-on-error: true
         env:
           VERDICT_API_URL: ${{ secrets.VERDICT_API_URL }}
