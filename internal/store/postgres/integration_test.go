@@ -370,13 +370,22 @@ func TestMigrateDomainSchemaBackfillsLegacyRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rootPool.Close()
 	if _, err := rootPool.Exec(ctx, `CREATE DATABASE `+pgxQuoteIdent(dbName)); err != nil {
+		rootPool.Close()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = rootPool.Exec(context.Background(), `DROP DATABASE IF EXISTS `+pgxQuoteIdent(dbName)+` WITH (FORCE)`)
+		cleanup, err := pgxpool.New(context.Background(), adminRoot)
+		if err != nil {
+			t.Errorf("cleanup pool: %v", err)
+			return
+		}
+		defer cleanup.Close()
+		if _, err := cleanup.Exec(context.Background(), `DROP DATABASE IF EXISTS `+pgxQuoteIdent(dbName)+` WITH (FORCE)`); err != nil {
+			t.Errorf("drop temp database %s: %v", dbName, err)
+		}
 	})
+	rootPool.Close()
 
 	adminDSN, err := dsnWithDatabase(cfg.AdminDSN, dbName)
 	if err != nil {
