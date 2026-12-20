@@ -1,0 +1,11 @@
+emit:
+  - "@typespec/openapi3"
+options:
+  "@typespec/openapi3":
+    emitter-output-dir: "{project-root}/../../gen/openapi"
+    output-file: verdict-public.yaml
+    openapi-versions:
+      - "3.0.0"
+    operation-id-strategy: explicit-only
+    omit-unreachable-types: true
+warn-as-error: true

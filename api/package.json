@@ -1,0 +1,18 @@
+{
+  "name": "verdict-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate:public": "tsp compile public --config public/tspconfig.yaml",
+    "generate:operator": "tsp compile operator --config operator/tspconfig.yaml",
+    "generate": "npm run generate:public && npm run generate:operator"
+  },
+  "dependencies": {
+    "@typespec/compiler": "1.19.0",
+    "@typespec/http": "1.19.0",
+    "@typespec/openapi": "1.19.0",
+    "@typespec/openapi3": "1.19.0",
+    "@typespec/rest": "0.89.0",
+    "@typespec/versioning": "0.89.0"
+  }
+}
