@@ -12,6 +12,7 @@ import (
 // EnsureRoles creates verdict_migrator and verdict_app (non-superuser) and grants CONNECT.
 // Passwords are set only when a role is created. Existing roles are never rewritten on boot.
 // Requires AdminDSN with superuser or CREATEROLE privilege.
+// Installing pg_trgm additionally requires CREATE on the database (typically superuser or owner).
 func EnsureRoles(ctx context.Context, cfg Config) error {
 	if cfg.AdminDSN == "" {
 		return fmt.Errorf("postgres: admin DSN is required to ensure roles")
@@ -93,6 +94,55 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	}
 	if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`); err != nil {
 		return fmt.Errorf("postgres: grant app schema: %w", err)
+	}
+	if err := ensureExtensions(ctx, pool); err != nil {
+		return err
+	}
+	return nil
+}
+
+// EnsureExtensions creates database extensions that require elevated privileges.
+// Safe to call repeatedly; used when AdminDSN is available without BootstrapRoles.
+func EnsureExtensions(ctx context.Context, adminDSN string) error {
+	if adminDSN == "" {
+		return fmt.Errorf("postgres: admin DSN is required to ensure extensions")
+	}
+	pool, err := pgxpool.New(ctx, adminDSN)
+	if err != nil {
+		return fmt.Errorf("postgres: open admin pool for extensions: %w", err)
+	}
+	defer pool.Close()
+	return ensureExtensions(ctx, pool)
+}
+
+func ensureExtensions(ctx context.Context, pool *pgxpool.Pool) error {
+	var installed bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`).Scan(&installed); err != nil {
+		return fmt.Errorf("postgres: check extension pg_trgm: %w", err)
+	}
+	if installed {
+		return nil
+	}
+	if _, err := pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
+		return fmt.Errorf("postgres: create extension pg_trgm (AdminDSN needs CREATE on the database, typically superuser or database owner): %w", err)
+	}
+	return nil
+}
+
+// requireExtensions checks that migrations can proceed without migrator CREATE EXTENSION.
+func requireExtensions(ctx context.Context, dsn string) error {
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("postgres: open pool to check extensions: %w", err)
+	}
+	defer pool.Close()
+
+	var installed bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`).Scan(&installed); err != nil {
+		return fmt.Errorf("postgres: check extension pg_trgm: %w", err)
+	}
+	if !installed {
+		return fmt.Errorf("postgres: extension pg_trgm not installed; set VERDICT_ADMIN_DATABASE_URL so bootstrap can install it")
 	}
 	return nil
 }

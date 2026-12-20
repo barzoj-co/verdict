@@ -15,25 +15,34 @@ import (
 )
 
 func main() {
-	bootstrapRoles := flag.Bool("bootstrap-roles", false, "create verdict_migrator and verdict_app using VERDICT_ADMIN_DATABASE_URL")
+	bootstrapRoles := flag.Bool("bootstrap-roles", false, "create verdict_migrator/verdict_app and install required extensions (pg_trgm) using VERDICT_ADMIN_DATABASE_URL")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	mode, err := postgres.ParseMode(os.Getenv("VERDICT_MODE"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	cfg := postgres.Config{
-		AdminDSN:         os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
-		MigratorDSN:      os.Getenv("VERDICT_MIGRATOR_DATABASE_URL"),
-		AppDSN:           os.Getenv("VERDICT_APP_DATABASE_URL"),
-		AppPassword:      os.Getenv("VERDICT_APP_PASSWORD"),
-		MigratorPassword: os.Getenv("VERDICT_MIGRATOR_PASSWORD"),
-		BootstrapRoles:   *bootstrapRoles,
+		AdminDSN:          os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
+		MigratorDSN:       os.Getenv("VERDICT_MIGRATOR_DATABASE_URL"),
+		AppDSN:            os.Getenv("VERDICT_APP_DATABASE_URL"),
+		AppPassword:       os.Getenv("VERDICT_APP_PASSWORD"),
+		MigratorPassword:  os.Getenv("VERDICT_MIGRATOR_PASSWORD"),
+		BootstrapRoles:    *bootstrapRoles,
+		Mode:              mode,
+		DefaultTenantSlug: os.Getenv("VERDICT_DEFAULT_TENANT_SLUG"),
 	}
 	if cfg.AppDSN == "" || cfg.MigratorDSN == "" {
 		log.Fatal("VERDICT_APP_DATABASE_URL and VERDICT_MIGRATOR_DATABASE_URL are required")
 	}
 	if cfg.BootstrapRoles && cfg.AdminDSN == "" {
 		log.Fatal("VERDICT_ADMIN_DATABASE_URL is required with -bootstrap-roles")
+	}
+	if mode == postgres.ModeSingle && cfg.DefaultTenantSlug == "" {
+		log.Fatal("VERDICT_DEFAULT_TENANT_SLUG is required when VERDICT_MODE=single")
 	}
 
 	store, err := postgres.Open(ctx, cfg)
