@@ -164,6 +164,30 @@ func TestSearchStoreFuzzyTypoTolerance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	androidCase, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "Android login", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	andrFiller, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "andr filler 16", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedCase, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "linked android coverage", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.CreateIssueLink(ctx, tenantID, linkedCase.Code, postgres.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "ANDR-17", VerificationStatus: "unverified", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	hits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
 		Q: "tenat", Limit: 20,
@@ -188,6 +212,32 @@ func TestSearchStoreFuzzyTypoTolerance(t *testing.T) {
 	}
 	if idxExact < 0 || idxFuzzy < 0 || idxExact >= idxFuzzy {
 		t.Fatalf("exact should rank above fuzzy: exact=%d fuzzy=%d titles=%v", idxExact, idxFuzzy, hitTitles(hits))
+	}
+
+	andrHits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "ANDR-17", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searchContainsID(andrHits, androidCase.ID) {
+		t.Fatalf("q=ANDR-17 must not fuzzy-match unlinked Android login: %#v", hitTitles(andrHits))
+	}
+	if searchContainsID(andrHits, andrFiller.ID) {
+		t.Fatalf("q=ANDR-17 must not fuzzy-match andr filler title: %#v", hitTitles(andrHits))
+	}
+	if !searchContainsID(andrHits, linkedCase.ID) {
+		t.Fatalf("q=ANDR-17 should still match linked external_key: %#v", hitTitles(andrHits))
+	}
+
+	multiHits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "tenat isolaton", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !searchContainsID(multiHits, tenantCase.ID) {
+		t.Fatalf("q=tenat isolaton should fuzzy-match tenant isolation: %#v", hitTitles(multiHits))
 	}
 
 	shortHits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{

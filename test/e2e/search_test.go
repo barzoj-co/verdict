@@ -356,6 +356,18 @@ func TestSearchFuzzyTypoTolerance(t *testing.T) {
 	quietCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
 		"title": "sunny landlord flow", "status": "active",
 	})
+	androidCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
+		"title": "Android login", "status": "active",
+	})
+	linkedCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
+		"title": "linked android coverage", "status": "active",
+	})
+	linkRec := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+linkedCase.Code+"/issue-links", rwTok.Secret, map[string]any{
+		"provider": "jira", "issue_key": "ANDR-17",
+	})
+	if linkRec.Code != http.StatusCreated && linkRec.Code != http.StatusOK {
+		t.Fatalf("link ANDR-17: %d %s", linkRec.Code, linkRec.Body.String())
+	}
 	autoKey := "tenant_provision_flow"
 	autoCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
 		"title": "unrelated automation title", "status": "active",
@@ -369,6 +381,16 @@ func TestSearchFuzzyTypoTolerance(t *testing.T) {
 		}
 		if !containsCode(items, autoCase.Code) {
 			t.Fatalf("q=tenat should fuzzy-match automation_key: %v", codes(items))
+		}
+	})
+
+	t.Run("issue_key_does_not_match_android_title", func(t *testing.T) {
+		items := searchCases(t, mux, roTok.Secret, url.Values{"q": {"ANDR-17"}})
+		if containsCode(items, androidCase.Code) {
+			t.Fatalf("q=ANDR-17 must not match unlinked Android login: %v", codes(items))
+		}
+		if !containsCode(items, linkedCase.Code) {
+			t.Fatalf("q=ANDR-17 should still match linked external_key: %v", codes(items))
 		}
 	})
 

@@ -21,20 +21,46 @@ const (
 	searchWordSimilarityThreshold = "0.4"
 )
 
-// fuzzyWordMatchSQL is an indexable <% probe plus a length-aware word recheck.
-// The recheck avoids issue-key queries (e.g. ANDR-17) matching short title
-// tokens (e.g. "andr") while still accepting 1-edit typos (tenat → tenant).
+// fuzzyWordMatchSQL is an indexable <% probe plus a token-vs-token recheck.
+// Both $q and the column are split on non-alnum. Every non-empty query token
+// must match some column token:
+//   - len(qw) ≥ 3: |len(tw)-len(qw)| ≤ 2 and word_similarity(qw, tw) ≥ 0.4
+//   - len(qw) < 3: case-insensitive exact token equality
+//
+// At least one query token must be len ≥ 3 (typos). That rejects issue-key
+// queries (ANDR-17 → ANDR + 17) falsely matching "Android login" or "andr
+// filler" (17 has nowhere to land), while still accepting 1-edit typos
+// (tenat → tenant) and multi-token typos (tenat isolaton → tenant isolation).
 func fuzzyWordMatchSQL(qIdx int, columnExpr string) string {
 	return fmt.Sprintf(`(
 				$%d <%% (%s)
 				AND EXISTS (
 					SELECT 1
-					FROM regexp_split_to_table(%s, '[^[:alnum:]]+') AS _fw(word)
-					WHERE char_length(_fw.word) >= %d
-					  AND abs(char_length(_fw.word) - char_length($%d::text)) <= %d
-					  AND word_similarity($%d, _fw.word) >= %s::float8
+					FROM regexp_split_to_table($%d::text, '[^[:alnum:]]+') AS _min(qw)
+					WHERE char_length(_min.qw) >= %d
 				)
-			)`, qIdx, columnExpr, columnExpr, searchFuzzyMinRunes, qIdx, searchFuzzyMaxLenDelta, qIdx, searchWordSimilarityThreshold)
+				AND NOT EXISTS (
+					SELECT 1
+					FROM regexp_split_to_table($%d::text, '[^[:alnum:]]+') AS _qw(qw)
+					WHERE char_length(_qw.qw) > 0
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM regexp_split_to_table(%s, '[^[:alnum:]]+') AS _tw(tw)
+						WHERE char_length(_tw.tw) > 0
+						  AND (
+							(
+								char_length(_qw.qw) >= %d
+								AND abs(char_length(_tw.tw) - char_length(_qw.qw)) <= %d
+								AND word_similarity(_qw.qw, _tw.tw) >= %s::float8
+							)
+							OR (
+								char_length(_qw.qw) < %d
+								AND lower(_tw.tw) = lower(_qw.qw)
+							)
+						  )
+					  )
+				)
+			)`, qIdx, columnExpr, qIdx, searchFuzzyMinRunes, qIdx, columnExpr, searchFuzzyMinRunes, searchFuzzyMaxLenDelta, searchWordSimilarityThreshold, searchFuzzyMinRunes)
 }
 
 // SearchTestCasesParams filters cross-project test case search.
