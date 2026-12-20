@@ -57,4 +57,17 @@ func TestIngestProjectReportNonFatalAndScopes(t *testing.T) {
 	if len(out.Errors) == 0 || out.Errors[0].Code != "xxe_rejected" {
 		t.Fatalf("xxe: %+v", out.Errors)
 	}
+
+	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "csv", XML: xml, NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid format must be 400 even in non-fatal mode: %v", err)
+	}
+	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "junit", XML: xml, KeyRule: "title", NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid key_rule must be 400 even in non-fatal mode: %v", err)
+	}
 }

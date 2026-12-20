@@ -82,129 +82,11 @@ func (s *Store) IngestReport(ctx context.Context, tenantID uuid.UUID, in IngestR
 
 	var out IngestReportResult
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		if err := requireLiveRun(ctx, tx, in.RunID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `SELECT id FROM test_runs WHERE id = $1 FOR UPDATE`, in.RunID); err != nil {
-			return err
-		}
-
-		keyToCase, err := loadExpectedAutomationKeys(ctx, tx, in.RunID)
+		res, err := ingestReportTx(ctx, tx, tenantID, in, payloadHash)
 		if err != nil {
 			return err
 		}
-
-		type pending struct {
-			matched bool
-			entry   IngestEntry
-			caseID  uuid.UUID
-			occ     int
-		}
-		var matchedWritten, unmappedWritten, unchanged int32
-		pendingRows := make([]pending, 0, len(in.Entries))
-		for _, e := range in.Entries {
-			if _, ok := validResultStatuses[e.Status]; !ok {
-				return ErrInvalidResultStatus
-			}
-			occ := e.OccurrenceCount
-			if occ < 1 {
-				occ = 1
-			}
-			if caseID, ok := keyToCase[e.AutomationKey]; ok {
-				same, err := currentMatchedUnchanged(ctx, tx, in.RunID, caseID, e, occ)
-				if err != nil {
-					return err
-				}
-				if same {
-					unchanged++
-					continue
-				}
-				pendingRows = append(pendingRows, pending{matched: true, entry: e, caseID: caseID, occ: occ})
-				matchedWritten++
-				continue
-			}
-			same, err := currentUnmappedUnchanged(ctx, tx, in.RunID, e, occ)
-			if err != nil {
-				return err
-			}
-			if same {
-				unchanged++
-				continue
-			}
-			pendingRows = append(pendingRows, pending{matched: false, entry: e, occ: occ})
-			unmappedWritten++
-		}
-
-		ingestID := uuid.New()
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO ci_ingests (tenant_id, id, run_id, format, payload_sha256, matched_count, unmapped_count, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			tenantID, ingestID, in.RunID, in.Format, payloadHash, matchedWritten, unmappedWritten, in.Actor,
-		); err != nil {
-			return err
-		}
-
-		for _, p := range pendingRows {
-			if p.matched {
-				if err := insertMatchedResult(ctx, tx, tenantID, in, ingestID, p.caseID, p.entry, p.occ); err != nil {
-					return err
-				}
-			} else {
-				if err := insertUnmappedResult(ctx, tx, tenantID, in, ingestID, p.entry, p.occ); err != nil {
-					return err
-				}
-			}
-		}
-
-		if err := insertAudit(ctx, tx, tenantID, in.Actor, in.ActorType, "ci_ingest.create", "ci_ingest", ingestID.String(), map[string]any{
-			"run_id":         in.RunID.String(),
-			"format":         in.Format,
-			"matched_count":  matchedWritten,
-			"unmapped_count": unmappedWritten,
-			"unchanged":      unchanged,
-		}); err != nil {
-			return err
-		}
-
-		finished := false
-		if in.Finish {
-			tag, err := tx.Exec(ctx, `
-				UPDATE test_runs
-				SET status = 'finished', finished_at = COALESCE(finished_at, now())
-				WHERE id = $1 AND deleted_at IS NULL`, in.RunID)
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() > 0 {
-				finished = true
-				if err := insertAudit(ctx, tx, tenantID, in.Actor, in.ActorType, "test_run.finish", "test_run", in.RunID.String(), map[string]any{
-					"via": "ci_ingest",
-				}); err != nil {
-					return err
-				}
-			}
-		}
-
-		var currentMatched, currentUnmapped int32
-		if err := tx.QueryRow(ctx, `
-			SELECT count(*)::int FROM test_results WHERE run_id = $1 AND is_current`, in.RunID).Scan(&currentMatched); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `
-			SELECT count(*)::int FROM unmapped_results WHERE run_id = $1 AND is_current`, in.RunID).Scan(&currentUnmapped); err != nil {
-			return err
-		}
-
-		out = IngestReportResult{
-			RunID:           in.RunID,
-			IngestID:        ingestID,
-			MatchedCount:    matchedWritten,
-			UnmappedCount:   unmappedWritten,
-			UnchangedCount:  unchanged,
-			Finished:        finished,
-			CurrentMatched:  currentMatched,
-			CurrentUnmapped: currentUnmapped,
-		}
+		out = *res
 		return nil
 	})
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidResultStatus) || errors.Is(err, ErrInvalidRef) {
@@ -214,6 +96,166 @@ func (s *Store) IngestReport(ctx context.Context, tenantID uuid.UUID, in IngestR
 		return nil, fmt.Errorf("postgres: ingest report: %w", err)
 	}
 	return &out, nil
+}
+
+// CreateCIRunAndIngest creates a source=ci run and stores the report in one transaction.
+// A persistence failure rolls back the run so a retry does not leave an empty snapshot.
+func (s *Store) CreateCIRunAndIngest(ctx context.Context, tenantID uuid.UUID, runIn CreateTestRunInput, actor, actorType string, in IngestReportInput) (*TestRun, *IngestReportResult, error) {
+	if in.Format != "junit" && in.Format != "robot" {
+		return nil, nil, fmt.Errorf("%w: invalid ingest format", ErrInvalidRef)
+	}
+	sum := sha256.Sum256(in.Payload)
+	payloadHash := hex.EncodeToString(sum[:])
+
+	var run TestRun
+	var out IngestReportResult
+	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		runID, err := insertTestRun(ctx, tx, tenantID, runIn, actor, actorType)
+		if err != nil {
+			return err
+		}
+		in.RunID = runID
+		res, err := ingestReportTx(ctx, tx, tenantID, in, payloadHash)
+		if err != nil {
+			return err
+		}
+		out = *res
+		return loadTestRun(ctx, tx, tenantID, runID, &run)
+	})
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidResultStatus) || errors.Is(err, ErrInvalidRef) {
+		return nil, nil, err
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("postgres: create ci run and ingest: %w", err)
+	}
+	return &run, &out, nil
+}
+
+func ingestReportTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in IngestReportInput, payloadHash string) (*IngestReportResult, error) {
+	if err := requireLiveRun(ctx, tx, in.RunID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT id FROM test_runs WHERE id = $1 FOR UPDATE`, in.RunID); err != nil {
+		return nil, err
+	}
+
+	keyToCase, err := loadExpectedAutomationKeys(ctx, tx, in.RunID)
+	if err != nil {
+		return nil, err
+	}
+
+	type pending struct {
+		matched bool
+		entry   IngestEntry
+		caseID  uuid.UUID
+		occ     int
+	}
+	var matchedWritten, unmappedWritten, unchanged int32
+	pendingRows := make([]pending, 0, len(in.Entries))
+	for _, e := range in.Entries {
+		if _, ok := validResultStatuses[e.Status]; !ok {
+			return nil, ErrInvalidResultStatus
+		}
+		occ := e.OccurrenceCount
+		if occ < 1 {
+			occ = 1
+		}
+		if caseID, ok := keyToCase[e.AutomationKey]; ok {
+			same, err := currentMatchedUnchanged(ctx, tx, in.RunID, caseID, e, occ)
+			if err != nil {
+				return nil, err
+			}
+			if same {
+				unchanged++
+				continue
+			}
+			pendingRows = append(pendingRows, pending{matched: true, entry: e, caseID: caseID, occ: occ})
+			matchedWritten++
+			continue
+		}
+		same, err := currentUnmappedUnchanged(ctx, tx, in.RunID, e, occ)
+		if err != nil {
+			return nil, err
+		}
+		if same {
+			unchanged++
+			continue
+		}
+		pendingRows = append(pendingRows, pending{matched: false, entry: e, occ: occ})
+		unmappedWritten++
+	}
+
+	ingestID := uuid.New()
+	if _, err := tx.Exec(ctx, `
+			INSERT INTO ci_ingests (tenant_id, id, run_id, format, payload_sha256, matched_count, unmapped_count, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		tenantID, ingestID, in.RunID, in.Format, payloadHash, matchedWritten, unmappedWritten, in.Actor,
+	); err != nil {
+		return nil, err
+	}
+
+	for _, p := range pendingRows {
+		if p.matched {
+			if err := insertMatchedResult(ctx, tx, tenantID, in, ingestID, p.caseID, p.entry, p.occ); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := insertUnmappedResult(ctx, tx, tenantID, in, ingestID, p.entry, p.occ); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if err := insertAudit(ctx, tx, tenantID, in.Actor, in.ActorType, "ci_ingest.create", "ci_ingest", ingestID.String(), map[string]any{
+		"run_id":         in.RunID.String(),
+		"format":         in.Format,
+		"matched_count":  matchedWritten,
+		"unmapped_count": unmappedWritten,
+		"unchanged":      unchanged,
+	}); err != nil {
+		return nil, err
+	}
+
+	finished := false
+	// Finish only when this ingest stored or retained at least one entry.
+	if in.Finish && matchedWritten+unmappedWritten+unchanged > 0 {
+		tag, err := tx.Exec(ctx, `
+				UPDATE test_runs
+				SET status = 'finished', finished_at = COALESCE(finished_at, now())
+				WHERE id = $1 AND deleted_at IS NULL`, in.RunID)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() > 0 {
+			finished = true
+			if err := insertAudit(ctx, tx, tenantID, in.Actor, in.ActorType, "test_run.finish", "test_run", in.RunID.String(), map[string]any{
+				"via": "ci_ingest",
+			}); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var currentMatched, currentUnmapped int32
+	if err := tx.QueryRow(ctx, `
+			SELECT count(*)::int FROM test_results WHERE run_id = $1 AND is_current`, in.RunID).Scan(&currentMatched); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow(ctx, `
+			SELECT count(*)::int FROM unmapped_results WHERE run_id = $1 AND is_current`, in.RunID).Scan(&currentUnmapped); err != nil {
+		return nil, err
+	}
+
+	return &IngestReportResult{
+		RunID:           in.RunID,
+		IngestID:        ingestID,
+		MatchedCount:    matchedWritten,
+		UnmappedCount:   unmappedWritten,
+		UnchangedCount:  unchanged,
+		Finished:        finished,
+		CurrentMatched:  currentMatched,
+		CurrentUnmapped: currentUnmapped,
+	}, nil
 }
 
 func loadExpectedAutomationKeys(ctx context.Context, tx pgx.Tx, runID uuid.UUID) (map[string]uuid.UUID, error) {

@@ -160,6 +160,13 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 		if runRec.Code != http.StatusOK {
 			t.Fatalf("run ingest: %d %s", runRec.Code, runRec.Body.String())
 		}
+		charsetXML := `<?xml version="1.0" encoding="ISO-8859-1"?><testsuite name="root"><testcase classname="pkg.Class" name="ok" time="0.01"/></testsuite>`
+		charsetRec := mustJSON(t, mux, http.MethodPost, "/v1/runs/"+resp.RunID+"/ingests?non_fatal=true", ciTok.Secret, map[string]any{
+			"format": "junit", "xml": charsetXML,
+		})
+		if charsetRec.Code != http.StatusOK {
+			t.Fatalf("declared charset: %d %s", charsetRec.Code, charsetRec.Body.String())
+		}
 	})
 
 	t.Run("TC-TMS-38_robot_output_xml", func(t *testing.T) {
@@ -368,6 +375,33 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 		})
 		if unauth.Code != http.StatusUnauthorized {
 			t.Fatalf("auth must stay 401: got %d", unauth.Code)
+		}
+		invalid := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests", ciTok.Secret, map[string]any{
+			"format": "csv", "xml": partial,
+		})
+		if invalid.Code != http.StatusBadRequest {
+			t.Fatalf("invalid format must stay 400: got %d %s", invalid.Code, invalid.Body.String())
+		}
+		skippedOnly := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests", ciTok.Secret, map[string]any{
+			"format": "junit",
+			"xml":    `<testsuites><testsuite><testcase classname="pkg.Class" time="0.01"/></testsuite></testsuites>`,
+			"name":   "skipped-only",
+			"finish": true,
+		})
+		if skippedOnly.Code != http.StatusOK {
+			t.Fatalf("skipped-only: %d %s", skippedOnly.Code, skippedOnly.Body.String())
+		}
+		mustDecode(t, skippedOnly.Body, &resp)
+		if resp.Finished || resp.MatchedCount != 0 || resp.UnmappedCount != 0 || resp.RunID == "" {
+			t.Fatalf("finish without stored entries: %+v", resp)
+		}
+		gotSkip := mustJSON(t, mux, http.MethodGet, "/v1/runs/"+resp.RunID, roTok.Secret, nil)
+		var skipRun struct {
+			Status string `json:"status"`
+		}
+		mustDecode(t, gotSkip.Body, &skipRun)
+		if skipRun.Status != "running" {
+			t.Fatalf("skipped-only run status: %s", skipRun.Status)
 		}
 	})
 

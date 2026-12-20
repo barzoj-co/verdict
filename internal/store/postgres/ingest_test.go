@@ -99,4 +99,80 @@ func TestIngestReportMatchedUnmappedIdempotent(t *testing.T) {
 	if run2.Summary.UnmappedCount != 1 || run2.Summary.Passed != 1 {
 		t.Fatalf("summary: %+v", run2.Summary)
 	}
+
+	emptyFinish, err := store.IngestReport(ctx, tenantID, postgres.IngestReportInput{
+		RunID: run.ID, Format: "junit", Payload: []byte(`empty`), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Entries: nil, Finish: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyFinish.Finished {
+		t.Fatal("finish must not close a run when no entries were stored or retained")
+	}
+	still, err := store.GetTestRun(ctx, tenantID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if still.Status != "running" {
+		t.Fatalf("run closed without stored entries: %s", still.Status)
+	}
+
+	idemFinish := in
+	idemFinish.Finish = true
+	finished, err := store.IngestReport(ctx, tenantID, idemFinish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !finished.Finished || finished.UnchangedCount != 2 {
+		t.Fatalf("idempotent finish: %+v", finished)
+	}
+}
+
+func TestCreateCIRunAndIngestRollsBackOnPersistFailure(t *testing.T) {
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "ingr-"+uuid.NewString()[:8], "Ingest", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	actor, actorType := "admin", "human"
+
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "TMS", Name: "TMS", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = store.CreateCIRunAndIngest(ctx, tenantID, postgres.CreateTestRunInput{
+		ProjectID: proj.ID, ScopeKind: "project", Name: "ci-atomic", Source: "ci",
+	}, "ci", "ci", postgres.IngestReportInput{
+		Format: "junit", Payload: []byte(`bad-status`), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Entries: []postgres.IngestEntry{
+			{AutomationKey: "ghost.x", RawName: "x", Status: "not-a-status", OccurrenceCount: 1},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected persist failure")
+	}
+
+	runs, _, err := store.ListTestRuns(ctx, tenantID, proj.ID, postgres.ListTestRunsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("failed project ingest left %d run(s)", len(runs))
+	}
 }

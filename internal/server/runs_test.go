@@ -88,6 +88,14 @@ func (f *runHandlerStore) ListTestResults(context.Context, uuid.UUID, uuid.UUID,
 func (f *runHandlerStore) IngestReport(context.Context, uuid.UUID, postgres.IngestReportInput) (*postgres.IngestReportResult, error) {
 	return &postgres.IngestReportResult{RunID: f.run.ID}, nil
 }
+func (f *runHandlerStore) CreateCIRunAndIngest(_ context.Context, _ uuid.UUID, in postgres.CreateTestRunInput, actor, _ string, _ postgres.IngestReportInput) (*postgres.TestRun, *postgres.IngestReportResult, error) {
+	out := *f.run
+	out.Name = in.Name
+	out.Source = in.Source
+	out.ScopeKind = in.ScopeKind
+	out.CreatedBy = actor
+	return &out, &postgres.IngestReportResult{RunID: out.ID}, nil
+}
 func (f *runHandlerStore) ListUnmappedResults(context.Context, uuid.UUID, uuid.UUID, postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {
 	return nil, "", nil
 }

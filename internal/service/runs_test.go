@@ -106,6 +106,18 @@ func (f *runFakeStore) IngestReport(_ context.Context, _ uuid.UUID, _ postgres.I
 	return &postgres.IngestReportResult{}, nil
 }
 
+func (f *runFakeStore) CreateCIRunAndIngest(_ context.Context, _ uuid.UUID, in postgres.CreateTestRunInput, _, _ string, _ postgres.IngestReportInput) (*postgres.TestRun, *postgres.IngestReportResult, error) {
+	f.createIn = &in
+	if f.createErr != nil {
+		return nil, nil, f.createErr
+	}
+	out := *f.run
+	out.Name = in.Name
+	out.Source = in.Source
+	out.ScopeKind = in.ScopeKind
+	return &out, &postgres.IngestReportResult{RunID: out.ID}, nil
+}
+
 func (f *runFakeStore) ListUnmappedResults(_ context.Context, _, _ uuid.UUID, _ postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {
 	return nil, "", nil
 }
