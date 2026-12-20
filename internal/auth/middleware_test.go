@@ -57,7 +57,21 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 
+	// Reset shared fixture state so subtests do not depend on prior mutations.
+	resetFixture := func() {
+		tokens.byHash[auth.HashSecret(secret)] = &auth.TokenRecord{
+			TenantID:  tenantID,
+			ID:        tokenID,
+			Name:      "admin",
+			ActorType: auth.ActorHuman,
+			Scopes:    []auth.Scope{auth.ScopeAdmin},
+		}
+		tokens.err = nil
+		tokens.touchErr = nil
+	}
+
 	t.Run("healthz_open", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if rec.Code != http.StatusOK {
@@ -66,6 +80,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("public_token_on_admin_401", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/admin/v1/tenants", nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -76,6 +91,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("operator_key_on_public_401", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
 		req.Header.Set("Authorization", "Bearer "+opKey)
@@ -86,6 +102,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("operator_key_ok", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/admin/v1/tenants", nil)
 		req.Header.Set("Authorization", "Bearer "+opKey)
@@ -96,6 +113,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("public_token_ok", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -106,6 +124,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("mcp_token_ok", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -116,6 +135,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("mcp_missing_token_401", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
 		if rec.Code != http.StatusUnauthorized {
@@ -124,6 +144,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("mcp_operator_key_401", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
 		req.Header.Set("Authorization", "Bearer "+opKey)
@@ -134,6 +155,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("revoked_401", func(t *testing.T) {
+		resetFixture()
 		now := time.Now()
 		revoked := now.Add(-time.Minute)
 		tokens.byHash[auth.HashSecret(secret)].RevokedAt = &revoked
@@ -147,8 +169,8 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("lookup_error_503", func(t *testing.T) {
+		resetFixture()
 		tokens.err = errors.New("db down")
-		defer func() { tokens.err = nil }()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
 		req.Header.Set("Authorization", "Bearer "+secret)
@@ -159,10 +181,8 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("touch_error_still_200", func(t *testing.T) {
-		// Restore an active token after revoked_401 mutated the fixture.
-		tokens.byHash[auth.HashSecret(secret)].RevokedAt = nil
+		resetFixture()
 		tokens.touchErr = errors.New("touch failed")
-		defer func() { tokens.touchErr = nil }()
 		before := tokens.touched
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
@@ -177,6 +197,7 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("unknown_token_401", func(t *testing.T) {
+		resetFixture()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
 		req.Header.Set("Authorization", "Bearer vrd_unknown_token_value")
@@ -187,9 +208,9 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 	})
 
 	t.Run("expired_401", func(t *testing.T) {
+		resetFixture()
 		past := time.Now().Add(-time.Hour)
 		tokens.byHash[auth.HashSecret(secret)].ExpiresAt = &past
-		defer func() { tokens.byHash[auth.HashSecret(secret)].ExpiresAt = nil }()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
 		req.Header.Set("Authorization", "Bearer "+secret)

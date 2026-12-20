@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -125,10 +126,23 @@ func parsePositiveDuration(raw string) (time.Duration, error) {
 		return d, nil
 	}
 	secs, err := strconv.ParseFloat(raw, 64)
-	if err != nil || secs <= 0 {
+	if err != nil {
 		return 0, fmt.Errorf("want Go duration (e.g. 5s) or positive seconds")
 	}
-	return time.Duration(secs * float64(time.Second)), nil
+	if math.IsNaN(secs) || math.IsInf(secs, 0) || secs <= 0 {
+		return 0, fmt.Errorf("want Go duration (e.g. 5s) or positive seconds")
+	}
+	// Reject values that overflow time.Duration when converted from seconds.
+	maxSecs := float64(math.MaxInt64) / float64(time.Second)
+	if secs > maxSecs {
+		return 0, fmt.Errorf("want Go duration (e.g. 5s) or positive seconds")
+	}
+	d := time.Duration(secs * float64(time.Second))
+	// Also rejects truncating-to-zero floats (e.g. 1e-10).
+	if d <= 0 {
+		return 0, fmt.Errorf("want Go duration (e.g. 5s) or positive seconds")
+	}
+	return d, nil
 }
 
 // buildAppPoolConfig parses AppDSN and applies explicit pool settings.

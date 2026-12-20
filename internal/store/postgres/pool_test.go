@@ -111,7 +111,15 @@ func TestPoolSettingsFromEnvInvalid(t *testing.T) {
 		{"VERDICT_DB_CONNECT_TIMEOUT", "0"},
 		{"VERDICT_DB_CONNECT_TIMEOUT", "-5s"},
 		{"VERDICT_DB_CONNECT_TIMEOUT", "nope"},
+		{"VERDICT_DB_CONNECT_TIMEOUT", "NaN"},
+		{"VERDICT_DB_CONNECT_TIMEOUT", "Inf"},
+		{"VERDICT_DB_CONNECT_TIMEOUT", "1e20"},
+		{"VERDICT_DB_CONNECT_TIMEOUT", "1e-10"},
 		{"VERDICT_DB_STATEMENT_TIMEOUT", "0s"},
+		{"VERDICT_DB_STATEMENT_TIMEOUT", "NaN"},
+		{"VERDICT_DB_STATEMENT_TIMEOUT", "+Inf"},
+		{"VERDICT_DB_STATEMENT_TIMEOUT", "1e20"},
+		{"VERDICT_DB_STATEMENT_TIMEOUT", "1e-10"},
 		{"VERDICT_DB_MAX_CONN_IDLE_TIME", "bogus"},
 		{"VERDICT_DB_MAX_CONN_LIFETIME", "0"},
 		{"VERDICT_DB_HEALTH_CHECK_PERIOD", "xyz"},
@@ -206,7 +214,7 @@ func TestParsePositiveDuration(t *testing.T) {
 			t.Fatalf("parsePositiveDuration(%q)=%v err=%v want %v", raw, got, err, want)
 		}
 	}
-	for _, raw := range []string{"", "0", "-1s", "abc", "0s"} {
+	for _, raw := range []string{"", "0", "-1s", "abc", "0s", "NaN", "Inf", "+Inf", "-Inf", "1e20", "1e-10"} {
 		if _, err := parsePositiveDuration(raw); err == nil {
 			t.Fatalf("parsePositiveDuration(%q): expected error", raw)
 		}
