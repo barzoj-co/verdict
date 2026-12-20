@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -93,15 +94,25 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 					writeUnavailable(w)
 					return
 				}
+				// Unknown, revoked, and expired tokens share this miss path: the SQL
+				// helper returns no row for revoked/expired, matching unknown hashes.
 				if rec == nil {
 					writeUnauthorized(w)
 					return
 				}
+				// Defense-in-depth for non-SQL TokenLookup implementations (unit tests).
 				if rec.RevokedAt != nil || (rec.ExpiresAt != nil && !rec.ExpiresAt.After(now())) {
 					writeUnauthorized(w)
 					return
 				}
-				_ = cfg.Tokens.TouchTokenLastUsed(r.Context(), rec.TenantID, rec.ID, now().UTC())
+				if err := cfg.Tokens.TouchTokenLastUsed(r.Context(), rec.TenantID, rec.ID, now().UTC()); err != nil {
+					// Never log bearer secrets — only non-sensitive token metadata.
+					slog.Warn("touch token last_used_at failed",
+						"err", err,
+						"token_id", rec.ID,
+						"tenant_id", rec.TenantID,
+					)
+				}
 				p := &Principal{
 					TenantID:   rec.TenantID,
 					TokenID:    rec.ID,

@@ -14,8 +14,10 @@ import (
 )
 
 type memTokens struct {
-	byHash map[string]*auth.TokenRecord
-	err    error
+	byHash   map[string]*auth.TokenRecord
+	err      error
+	touchErr error
+	touched  int
 }
 
 func (m *memTokens) LookupTokenByHash(_ context.Context, tokenHash string) (*auth.TokenRecord, error) {
@@ -26,7 +28,8 @@ func (m *memTokens) LookupTokenByHash(_ context.Context, tokenHash string) (*aut
 }
 
 func (m *memTokens) TouchTokenLastUsed(context.Context, uuid.UUID, uuid.UUID, time.Time) error {
-	return nil
+	m.touched++
+	return m.touchErr
 }
 
 func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
@@ -151,6 +154,47 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+secret)
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("touch_error_still_200", func(t *testing.T) {
+		// Restore an active token after revoked_401 mutated the fixture.
+		tokens.byHash[auth.HashSecret(secret)].RevokedAt = nil
+		tokens.touchErr = errors.New("touch failed")
+		defer func() { tokens.touchErr = nil }()
+		before := tokens.touched
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got %d", rec.Code)
+		}
+		if tokens.touched != before+1 {
+			t.Fatalf("expected touch attempt, touched=%d", tokens.touched)
+		}
+	})
+
+	t.Run("unknown_token_401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer vrd_unknown_token_value")
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("expired_401", func(t *testing.T) {
+		past := time.Now().Add(-time.Hour)
+		tokens.byHash[auth.HashSecret(secret)].ExpiresAt = &past
+		defer func() { tokens.byHash[auth.HashSecret(secret)].ExpiresAt = nil }()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("got %d", rec.Code)
 		}
 	})
