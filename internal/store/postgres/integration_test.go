@@ -2,8 +2,11 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/migrations"
 )
 
@@ -511,6 +515,199 @@ func TestOpenWithAdminExtensionsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.Close()
+}
+
+func TestConcurrentTokenlessRecoveryMintsOneAdminToken(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	adminPool, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+
+	tenantID := uuid.New()
+	slug := "race-bare-" + uuid.NewString()[:8]
+	if _, err := adminPool.Exec(ctx, `INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, $3, 'active')`, tenantID, slug, slug); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 8
+	var (
+		wg      sync.WaitGroup
+		okCount atomic.Int32
+		started = make(chan struct{})
+	)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-started
+			secret, genErr := auth.GenerateSecret()
+			if genErr != nil {
+				errs <- genErr
+				return
+			}
+			_, createErr := store.OperatorCreateTenant(ctx, slug, slug, auth.HashSecret(secret), "initial-admin")
+			if createErr == nil {
+				okCount.Add(1)
+				return
+			}
+			if !errors.Is(createErr, ErrConflict) {
+				errs <- createErr
+			}
+		}()
+	}
+	close(started)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	if okCount.Load() != 1 {
+		t.Fatalf("successful recoveries: got %d want 1", okCount.Load())
+	}
+
+	var tokens int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM api_tokens WHERE tenant_id = $1`, tenantID).Scan(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	if tokens != 1 {
+		t.Fatalf("token count: got %d want 1", tokens)
+	}
+}
+
+func TestConcurrentSingleModeBootstrapIssuesOneSecret(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	slug := "race-single-" + uuid.NewString()[:8]
+	single := cfg
+	single.Mode = ModeSingle
+	single.DefaultTenantSlug = slug
+
+	const workers = 6
+	var (
+		wg       sync.WaitGroup
+		secrets  atomic.Int32
+		started  = make(chan struct{})
+		openErrs = make(chan error, workers)
+		stores   = make(chan *Store, workers)
+	)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-started
+			store, err := Open(ctx, single)
+			if err != nil {
+				openErrs <- err
+				return
+			}
+			stores <- store
+			if store.DefaultAdminSecret != "" {
+				secrets.Add(1)
+			}
+		}()
+	}
+	close(started)
+	wg.Wait()
+	close(openErrs)
+	close(stores)
+	for err := range openErrs {
+		t.Fatal(err)
+	}
+	for store := range stores {
+		store.Close()
+	}
+	if secrets.Load() != 1 {
+		t.Fatalf("issued secrets: got %d want 1", secrets.Load())
+	}
+
+	adminPool, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+	var tokens int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM api_tokens WHERE tenant_id = $1`, DefaultTenantID(slug)).Scan(&tokens); err != nil {
+		t.Fatal(err)
+	}
+	if tokens != 1 {
+		t.Fatalf("token count: got %d want 1", tokens)
+	}
+}
+
+func TestSingleModeBootstrapTrimsDefaultSlug(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	slug := "trim-single-" + uuid.NewString()[:8]
+	single := cfg
+	single.Mode = ModeSingle
+	single.DefaultTenantSlug = "  " + slug + "  "
+	store, err := Open(ctx, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	if store.DefaultTenant != DefaultTenantID(slug) {
+		t.Fatalf("DefaultTenant: got %s want %s", store.DefaultTenant, DefaultTenantID(slug))
+	}
+	if store.DefaultAdminSecret == "" {
+		t.Fatal("expected initial admin secret")
+	}
+	rec, err := store.LookupTokenByHash(ctx, auth.HashSecret(store.DefaultAdminSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec == nil || rec.TenantID != store.DefaultTenant {
+		t.Fatalf("secret bound to unexpected tenant: %+v", rec)
+	}
+
+	adminPool, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+	var padded int
+	if err := adminPool.QueryRow(ctx, `SELECT count(*) FROM tenants WHERE slug = $1`, single.DefaultTenantSlug).Scan(&padded); err != nil {
+		t.Fatal(err)
+	}
+	if padded != 0 {
+		t.Fatalf("untrimmed slug created a tenant")
+	}
+
+	store.Close()
+	store, err = Open(ctx, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if store.DefaultAdminSecret != "" {
+		t.Fatal("restart with padded slug issued a second admin secret")
+	}
 }
 
 func integrationConfig() (Config, bool) {

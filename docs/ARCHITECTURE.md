@@ -61,7 +61,7 @@ Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` c
 3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool as `verdict_app`. Startup asserts non-superuser / no `BYPASSRLS`.
 4. **Helpers** (`verdict_auth`, `verdict_operator`): NOLOGIN, no `BYPASSRLS`. Own narrowly-scoped `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`). `verdict_app` receives `EXECUTE` only — never cross-tenant table `SELECT`.
 
-Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Lookup succeeds only for tokens whose tenant is `active` and not soft-deleted. Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. Creating a tenant whose slug already exists is a conflict unless that tenant has no tokens yet (single-mode bootstrap / recovery), in which case the operator call issues the initial admin token. `last_used_at` updates run inside `WithTenant` after tenant resolution.
+Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Lookup succeeds only for tokens whose tenant is `active` and not soft-deleted. Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. Creating a tenant whose slug already exists is a conflict unless that tenant has no tokens yet (single-mode bootstrap / recovery), in which case the operator call issues the initial admin token. That recovery path locks the tenant row so concurrent callers cannot mint more than one initial admin token. `last_used_at` updates run inside `WithTenant` after tenant resolution.
 
 Lookup/storage errors during authentication return `503`; missing, malformed, unknown, expired, revoked, or inactive-tenant tokens return `401`.
 
@@ -75,7 +75,7 @@ Lookup/storage errors during authentication return `503`; missing, malformed, un
 
 `Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`.
 
-In `VERDICT_MODE=single`, startup seeds the default tenant if needed and, when that tenant has no tokens, issues an initial `admin` bearer secret and prints it once to the process log.
+In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the default tenant if needed, and, when that tenant has no tokens, issues an initial `admin` bearer secret and prints it once to the process log. Concurrent first starts serialize on the tenant row; only the winner receives the secret.
 
 ### Domain schema (auth-relevant)
 

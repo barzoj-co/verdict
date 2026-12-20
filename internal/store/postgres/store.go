@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,14 +105,15 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	}
 
 	store := &Store{pool: pool}
-	tenantID, err := store.EnsureDefaultTenant(ctx, mode, cfg.DefaultTenantSlug)
+	defaultSlug := strings.TrimSpace(cfg.DefaultTenantSlug)
+	tenantID, err := store.EnsureDefaultTenant(ctx, mode, defaultSlug)
 	if err != nil {
 		pool.Close()
 		return nil, err
 	}
 	store.DefaultTenant = tenantID
 	if mode == ModeSingle && tenantID != uuid.Nil {
-		secret, err := store.ensureSingleModeAdminToken(ctx, tenantID, cfg.DefaultTenantSlug)
+		secret, err := store.ensureSingleModeAdminToken(ctx, tenantID, defaultSlug)
 		if err != nil {
 			pool.Close()
 			return nil, err
