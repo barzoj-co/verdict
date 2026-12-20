@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -20,20 +21,27 @@ func main() {
 func run() (err error) {
 	inPath := flag.String("in", "-", "input go test -json file (or - for stdin)")
 	outPath := flag.String("out", "-", "output JUnit XML file (or - for stdout)")
+	printOutput := flag.Bool("print-output", false, "print human-readable go test output from the JSON stream")
 	flag.Parse()
 
-	in := io.Reader(os.Stdin)
-	if *inPath != "-" {
+	var raw []byte
+	if *inPath == "-" {
+		raw, err = io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+	} else {
 		f, openErr := os.Open(*inPath)
 		if openErr != nil {
 			return openErr
 		}
-		defer func() {
-			if closeErr := f.Close(); closeErr != nil && err == nil {
-				err = fmt.Errorf("close input: %w", closeErr)
-			}
-		}()
-		in = f
+		raw, err = io.ReadAll(f)
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close input: %w", closeErr)
+		}
+		if err != nil {
+			return err
+		}
 	}
 
 	out := io.Writer(os.Stdout)
@@ -50,10 +58,12 @@ func run() (err error) {
 		out = f
 	}
 
-	if convErr := junitconv.Convert(in, out); convErr != nil {
-		return convErr
+	if *printOutput {
+		if printErr := junitconv.PrintOutputs(bytes.NewReader(raw), os.Stdout); printErr != nil {
+			return printErr
+		}
 	}
-	return nil
+	return junitconv.Convert(bytes.NewReader(raw), out)
 }
 
 func fatal(err error) {

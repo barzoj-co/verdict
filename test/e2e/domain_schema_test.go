@@ -37,7 +37,7 @@ var (
 		"test_cases",
 		"issue_links",
 		"test_runs",
-		"test_results",    // UPDATE only for is_current/superseded_by flips (T-06)
+		"test_results",     // UPDATE only for is_current/superseded_by flips (T-06)
 		"unmapped_results", // UPDATE only for is_current/superseded_by flips (T-07)
 		"tenants",
 	}
@@ -97,6 +97,7 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 	fixture := seedTwinCatalog(t, admin)
 
 	t.Run("TC-TMS-3_isolation_cross_tenant_read_denied", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.isolation_cross_tenant_read_denied")
 		err := store.WithTenant(ctx, fixture.tenantA, func(ctx context.Context, tx pgx.Tx) error {
 			var n int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM projects WHERE id = $1`, fixture.projectB).Scan(&n); err != nil {
@@ -125,6 +126,7 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-5_isolation_cross_tenant_write_denied", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.isolation_cross_tenant_write_denied")
 		tx, err := store.Pool().Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -283,7 +285,8 @@ func TestVerdictAppDeleteRejectedOnEveryTable(t *testing.T) {
 }
 
 func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
-	// REQ-STOR-002, REQ-STOR-003
+	// REQ-STOR-002, REQ-STOR-003 / TC-TMS-68
+	declareAutomationKey(t, "e2e.storage.audit_and_revisions_append_only")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -391,6 +394,7 @@ func TestSingleAndMultiTenantModes(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("TC-TMS-7_deploy_single_and_multi_mode", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.deploy_single_and_multi_mode")
 		multi := cfg
 		multi.Mode = postgres.ModeMulti
 		store, err := postgres.Open(ctx, multi)

@@ -140,27 +140,12 @@ jobs:
         id: e2e
         run: |
           set +e
-          # JSON events go to stdout; race detector diagnostics go to stderr.
+          # Capture JSON events and compiler/setup diagnostics separately.
           go test -json -race -count=1 -tags=e2e ./test/e2e/... > e2e-gotest.jsonl 2> e2e-gotest.stderr
           ec=$?
           set -e
-          # Race reports can leave Action=pass on JSON events; synthesize a fail so
-          # JUnit/ingest do not look all-green when the job exit code is non-zero.
-          if grep -q "DATA RACE" e2e-gotest.stderr 2>/dev/null; then
-            {
-              echo '{"Action":"run","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"e2e.ci.race_detector"}'
-              echo '{"Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"e2e.ci.race_detector","Output":"DATA RACE detected (see e2e-gotest.stderr)\n"}'
-              echo '{"Action":"fail","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"e2e.ci.race_detector","Elapsed":0}'
-            } >> e2e-gotest.jsonl
-            cat e2e-gotest.stderr >&2 || true
-          fi
-          go run ./cmd/junitconv -in e2e-gotest.jsonl -out e2e-junit.xml
-          if [ "$ec" -ne 0 ]; then
-            echo "::group::Failed E2E test output (from e2e-gotest.jsonl)"
-            # Surface Output for tests that failed so CI logs stay debuggable when stdout is redirected.
-            python3 scripts/ci-print-e2e-failures.py
-            echo "::endgroup::"
-          fi
+          cat e2e-gotest.stderr >&2 || true
+          go run ./cmd/junitconv -in e2e-gotest.jsonl -out e2e-junit.xml -print-output
           exit "$ec"
       - name: Upload E2E JUnit
         if: always()

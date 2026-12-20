@@ -101,6 +101,7 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-48_ranking_and_isolation", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.search.fulltext_ranking")
 		// REQ-SRCH-001: title/identifier ranks above steps-only; cross-tenant isolation.
 		items := searchCases(t, mux, roTok.Secret, url.Values{"q": {"signup"}})
 		if len(items) < 2 {
@@ -148,6 +149,7 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-49_simple_tokenization", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.search.mixed_en_ru_issue_key_partial_key")
 		// REQ-SRCH-002: mixed RU/EN + whole identifiers.
 		ru := searchCases(t, mux, roTok.Secret, url.Values{"q": {"регистрация"}})
 		if !containsCode(ru, titleCase.Code) {
@@ -168,7 +170,8 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-50_substring_prefix_anti_collision", func(t *testing.T) {
-		// REQ-SRCH-003
+		// REQ-SRCH-003 is covered by catalog case TC-TMS-49 (partial key / substring).
+		declareAutomationKey(t, "e2e.search.mixed_en_ru_issue_key_partial_key")
 		frag := searchCases(t, mux, roTok.Secret, url.Values{"q": {"onboarding_ste"}})
 		if !containsCode(frag, titleCase.Code) {
 			t.Fatalf("onboarding_ste missed: %v", codes(frag))
@@ -210,6 +213,7 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-51_facets_and_pagination", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.search.facets_and_pagination")
 		// REQ-SRCH-004
 		byProject := searchCases(t, mux, roTok.Secret, url.Values{"project": {"ANDR"}})
 		for _, it := range byProject {
@@ -275,6 +279,8 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-52_read_your_writes_and_safety", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.search.read_your_writes")
+		declareAutomationKey(t, "e2e.search.special_characters_safe")
 		// REQ-SRCH-005 / REQ-SRCH-006
 		created := mustCreateCase(t, mux, rwTok.Secret, "TMS", map[string]any{
 			"title": "Immediate searchable zebraquill", "status": "active",

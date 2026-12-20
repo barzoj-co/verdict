@@ -65,6 +65,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	}).Secret, "TMS", map[string]any{"title": "Other", "status": "active"})
 
 	t.Run("TC-TMS-30_frozen_subtree_snapshot", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.run.create_frozen_snapshot")
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/runs", rwTok.Secret, map[string]any{
 			"name": "suite-run", "source": "manual", "suite_ref": root.Code, "branch": "main",
 		})
@@ -123,6 +124,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-31_deprecated_after_create_retained", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.run.deprecated_after_creation_stays_in_snapshot")
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/runs", rwTok.Secret, map[string]any{
 			"name": "retain-run", "source": "manual", "suite_ref": root.Code,
 		})
@@ -192,6 +194,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-32_single_and_batch_results_invalid_status", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.run.submit_results_single_and_batch")
 		run := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
 			"name": "results-run", "source": "manual", "case_ids": []string{caseRoot.ID},
 		})
@@ -254,6 +257,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-33_reporter_from_token_unified_shape", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.run.manual_and_ci_identical_history")
 		manual := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
 			"name": "manual-shape", "source": "manual", "case_ids": []string{caseRoot.ID},
 		})
@@ -303,6 +307,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-34_append_only_resubmit_supersede_audit", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.run.result_resubmit_last_write_wins")
 		run := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
 			"name": "resubmit", "source": "manual", "case_ids": []string{caseRoot.ID},
 		})
@@ -390,6 +395,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-35_out_of_snapshot_400", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.run.result_for_case_outside_snapshot")
 		run := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
 			"name": "snap-only", "source": "manual", "case_ids": []string{caseRoot.ID},
 		})
@@ -407,6 +413,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-36_finish_run_late_result_audited", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.run.finish_and_late_results")
 		run := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
 			"name": "finish-me", "source": "manual", "case_ids": []string{caseRoot.ID, caseChild.ID},
 		})

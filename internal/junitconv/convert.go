@@ -13,6 +13,8 @@ import (
 	"time"
 )
 
+const dataRaceMarker = "DATA RACE"
+
 // Event is one line from `go test -json`.
 type Event struct {
 	Time    time.Time
@@ -126,28 +128,41 @@ func Convert(r io.Reader, w io.Writer) error {
 			continue
 		}
 		out := n.output.String()
+		// `go test -json -race` writes the race report as test Output and may
+		// still emit Action=pass for that test (package-level Action=fail).
+		if strings.Contains(out, dataRaceMarker) && n.status != "fail" {
+			n.status = "fail"
+		}
 		_, isParent := parents[key]
-		if isParent {
-			// Parents are skipped unless they declare an explicit automation_key
-			// (one catalog case covering nested helper subtests).
-			if extractDeclaredKey(out) == "" {
-				continue
+		declared := extractDeclaredKeys(out)
+		if isParent && len(declared) == 0 {
+			// Parents are skipped unless they declare automation_key markers
+			// (one Go test covering one or more catalog cases).
+			continue
+		}
+		if len(declared) == 0 && ancestorDeclared(nodes, n.pkg, n.name) {
+			// Helper subtests under a parent that declared catalog keys.
+			continue
+		}
+		names := declared
+		if len(names) == 0 {
+			names = []string{ResolveAutomationKey(n.pkg, n.name, out)}
+		}
+		for _, autoKey := range names {
+			c := Case{
+				Classname: shortPkg(n.pkg),
+				Name:      autoKey,
+				Time:      fmt.Sprintf("%.3f", n.elapsed),
 			}
+			switch n.status {
+			case "fail":
+				msg, body := failureFromOutput(out)
+				c.Failure = &Failure{Message: msg, Body: body}
+			case "skip":
+				c.Skipped = &Skipped{Message: "skipped"}
+			}
+			byPkg[n.pkg] = append(byPkg[n.pkg], c)
 		}
-		autoKey := ResolveAutomationKey(n.pkg, n.name, out)
-		c := Case{
-			Classname: shortPkg(n.pkg),
-			Name:      autoKey,
-			Time:      fmt.Sprintf("%.3f", n.elapsed),
-		}
-		switch n.status {
-		case "fail":
-			msg, body := failureFromOutput(out)
-			c.Failure = &Failure{Message: msg, Body: body}
-		case "skip":
-			c.Skipped = &Skipped{Message: "skipped"}
-		}
-		byPkg[n.pkg] = append(byPkg[n.pkg], c)
 		totalElapsed += n.elapsed
 	}
 
@@ -204,6 +219,21 @@ func Convert(r io.Reader, w io.Writer) error {
 	return nil
 }
 
+func ancestorDeclared(nodes map[string]*testNode, pkg, testName string) bool {
+	name := testName
+	for {
+		i := strings.LastIndexByte(name, '/')
+		if i < 0 {
+			return false
+		}
+		name = name[:i]
+		parent := nodes[pkg+"\x00"+name]
+		if parent != nil && len(extractDeclaredKeys(parent.output.String())) > 0 {
+			return true
+		}
+	}
+}
+
 func shortPkg(pkg string) string {
 	if i := strings.LastIndexByte(pkg, '/'); i >= 0 {
 		return pkg[i+1:]
@@ -216,6 +246,10 @@ func failureFromOutput(out string) (message, body string) {
 	message = "failed"
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
+		if strings.Contains(line, dataRaceMarker) {
+			message = line
+			break
+		}
 		if strings.HasPrefix(line, "--- FAIL:") {
 			message = line
 			break
@@ -229,4 +263,30 @@ func failureFromOutput(out string) (message, body string) {
 		message = message[:512]
 	}
 	return message, body
+}
+
+// PrintOutputs writes the human-readable Output fields from a go test -json
+// stream so CI logs still show assertion failures.
+func PrintOutputs(r io.Reader, w io.Writer) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(strings.TrimSpace(string(line))) == 0 {
+			continue
+		}
+		var ev Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			if _, werr := w.Write(append(append([]byte{}, line...), '\n')); werr != nil {
+				return werr
+			}
+			continue
+		}
+		if ev.Action == "output" && ev.Output != "" {
+			if _, err := io.WriteString(w, ev.Output); err != nil {
+				return err
+			}
+		}
+	}
+	return scanner.Err()
 }

@@ -59,6 +59,7 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 	var projectScopedSecret string
 
 	t.Run("projects_crud_and_validation", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.catalog.project_create_validation")
 		for _, bad := range []string{"a", "TOOLONGKEY1", "Bad-Key", "1ABC", "ab"} {
 			rec := mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{
 				"key": bad, "name": "n",
@@ -228,6 +229,7 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 	})
 
 	t.Run("suites_nestable_tree", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.catalog.suite_nesting_and_cycles")
 		_ = mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{
 			"key": "BCKND", "name": "Backend",
 		})
@@ -354,6 +356,13 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 	})
 
 	t.Run("test_cases_fields_codes_concurrency", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.catalog.case_create_full_fields")
+		declareAutomationKey(t, "e2e.catalog.case_code_sequential_concurrent")
+		declareAutomationKey(t, "e2e.catalog.case_status_values")
+		declareAutomationKey(t, "e2e.catalog.automation_key_unique_per_project")
+		declareAutomationKey(t, "e2e.catalog.tags_normalized")
+		declareAutomationKey(t, "e2e.catalog.case_concurrent_edit_conflict")
+		declareAutomationKey(t, "e2e.catalog.case_soft_delete_preserves_history")
 		suite := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/suites", rwTok.Secret, map[string]any{
 			"name": "CasesHome",
 		})

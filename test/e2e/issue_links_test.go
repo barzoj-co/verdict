@@ -130,6 +130,8 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 	mustDecode(t, otherCase.Body, &otherCaseBody)
 
 	t.Run("TC-TMS-26_generic_link_model_and_validation", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.issue.link_multi_provider_cross_project")
+		declareAutomationKey(t, "e2e.issue.unverified_without_adapter")
 		// REQ-ISS-001: multi-provider acceptance + slug/key/url validation
 		accepted := []map[string]any{
 			{"provider": "jira", "issue_key": "BCKND-426", "ac_id": "AC2", "url": "https://example.test/browse/BCKND-426"},
@@ -205,7 +207,8 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-27_mn_links_idempotent_soft_unlink", func(t *testing.T) {
-		// Cross-project M:N + idempotency + soft unlink audit retention
+		// Catalog TC-TMS-26 covers multi-provider / cross-project linking (not coverage).
+		declareAutomationKey(t, "e2e.issue.link_multi_provider_cross_project")
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
 			"provider": "github", "issue_key": "acme-co/core#42",
 		})
@@ -305,6 +308,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-28_cross_project_coverage", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.issue.coverage_cross_project_cross_provider")
 		cfg := testConfig(t)
 		adminPool, err := pgxpool.New(context.Background(), cfg.AdminDSN)
 		if err != nil {
@@ -448,6 +452,8 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-29_adapters_scopes_isolation", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.issue.unverified_without_adapter")
+		declareAutomationKey(t, "e2e.issue.no_tracker_writeback")
 		verified := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
 			"provider": "jira", "issue_key": "OK-1",
 		})
