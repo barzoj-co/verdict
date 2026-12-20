@@ -144,8 +144,21 @@ func TestParseRobotDurationElapsedAndElapsedtime(t *testing.T) {
     <test name="bad_elapsed_good_legacy"><status status="PASS" elapsed="not-a-number" elapsedtime="120"/></test>
     <test name="bad_elapsedtime"><status status="PASS" elapsedtime="1.5ms"/></test>
     <test name="negative_elapsed"><status status="PASS" elapsed="-2"/></test>
+    <test name="negative_elapsed_with_legacy"><status status="PASS" elapsed="-2" elapsedtime="120"/></test>
     <test name="negative_elapsedtime"><status status="PASS" elapsedtime="-50"/></test>
     <test name="no_duration"><status status="SKIP"/></test>
+    <test name="nan_alone"><status status="PASS" elapsed="NaN"/></test>
+    <test name="inf_alone"><status status="PASS" elapsed="Inf"/></test>
+    <test name="pinf_alone"><status status="PASS" elapsed="+Inf"/></test>
+    <test name="ninf_alone"><status status="PASS" elapsed="-Inf"/></test>
+    <test name="huge_alone"><status status="PASS" elapsed="1e20"/></test>
+    <test name="junk_alone"><status status="PASS" elapsed="1.5 junk"/></test>
+    <test name="nan_fallback"><status status="PASS" elapsed="NaN" elapsedtime="100"/></test>
+    <test name="inf_fallback"><status status="PASS" elapsed="Inf" elapsedtime="100"/></test>
+    <test name="pinf_fallback"><status status="PASS" elapsed="+Inf" elapsedtime="100"/></test>
+    <test name="ninf_fallback"><status status="PASS" elapsed="-Inf" elapsedtime="100"/></test>
+    <test name="huge_fallback"><status status="PASS" elapsed="1e20" elapsedtime="100"/></test>
+    <test name="junk_fallback"><status status="PASS" elapsed="1.5 junk" elapsedtime="100"/></test>
   </suite>
 </robot>`
 	res, err := ingest.ParseRobot([]byte(payload))
@@ -180,9 +193,22 @@ func TestParseRobotDurationElapsedAndElapsedtime(t *testing.T) {
 	assertNoDur("Dur.empty_both")
 	assertDur("Dur.bad_elapsed_good_legacy", 120) // fall back when elapsed is unusable
 	assertNoDur("Dur.bad_elapsedtime")
-	assertDur("Dur.negative_elapsed", 0)
+	assertDur("Dur.negative_elapsed", 0)             // negative elapsed clamps to 0
+	assertDur("Dur.negative_elapsed_with_legacy", 0) // clamp is usable; no fallback
 	assertDur("Dur.negative_elapsedtime", 0)
 	assertNoDur("Dur.no_duration")
+	assertNoDur("Dur.nan_alone")
+	assertNoDur("Dur.inf_alone")
+	assertNoDur("Dur.pinf_alone")
+	assertNoDur("Dur.ninf_alone")
+	assertNoDur("Dur.huge_alone")
+	assertNoDur("Dur.junk_alone")
+	assertDur("Dur.nan_fallback", 100)
+	assertDur("Dur.inf_fallback", 100)
+	assertDur("Dur.pinf_fallback", 100)
+	assertDur("Dur.ninf_fallback", 100)
+	assertDur("Dur.huge_fallback", 100)
+	assertDur("Dur.junk_fallback", 100)
 }
 
 func TestCollapseDuplicatesWorstWins(t *testing.T) {

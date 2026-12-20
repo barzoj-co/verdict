@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -334,14 +335,22 @@ func secondsToMs(raw string) (int64, bool) {
 		return 0, false
 	}
 	// Accept plain float seconds (JUnit) or Robot elapsed like "1.234".
-	var f float64
-	if _, err := fmt.Sscanf(raw, "%f", &f); err != nil {
+	// ParseFloat rejects partial junk ("1.5 junk"); also reject NaN/Inf/overflow
+	// so callers can fall back to legacy elapsedtime instead of storing MinInt64.
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 		return 0, false
 	}
 	if f < 0 {
 		f = 0
 	}
-	return int64(f * 1000), true
+	ms := f * 1000
+	// float64(MaxInt64) rounds up to 2^63, so >= rejects any value that would
+	// overflow int64 (including MaxInt64 itself, which is fine for durations).
+	if math.IsInf(ms, 0) || ms >= float64(math.MaxInt64) {
+		return 0, false
+	}
+	return int64(ms), true
 }
 
 // millisAttrToMs parses legacy Robot Framework elapsedtime (integer milliseconds).
