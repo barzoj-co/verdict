@@ -158,33 +158,7 @@ jobs:
           if [ "$ec" -ne 0 ]; then
             echo "::group::Failed E2E test output (from e2e-gotest.jsonl)"
             # Surface Output for tests that failed so CI logs stay debuggable when stdout is redirected.
-            python3 - <<'PY'
-import json
-import sys
-
-failed = set()
-events = []
-with open("e2e-gotest.jsonl", encoding="utf-8") as f:
-    for line in f:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        events.append(ev)
-        if ev.get("Action") == "fail" and ev.get("Test"):
-            failed.add((ev.get("Package"), ev.get("Test")))
-
-for ev in events:
-    if (ev.get("Package"), ev.get("Test")) not in failed:
-        continue
-    if ev.get("Action") == "output":
-        sys.stdout.write(ev.get("Output") or "")
-    elif ev.get("Action") == "fail":
-        print(f"--- FAIL: {ev.get('Package')}/{ev.get('Test')} ---")
-PY
+            python3 scripts/ci-print-e2e-failures.py
             echo "::endgroup::"
           fi
           exit "$ec"
