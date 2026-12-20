@@ -7,15 +7,61 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
 const (
-	searchDefaultLimit = 50
-	searchMaxLimit     = 200
+	searchDefaultLimit            = 50
+	searchMaxLimit                = 200
+	searchFuzzyMinRunes           = 3
+	searchFuzzyMaxLenDelta        = 2
+	searchWordSimilarityThreshold = "0.4"
 )
+
+// fuzzyWordMatchSQL is an indexable <% probe plus a token-vs-token recheck.
+// Both $q and the column are split on non-alnum. Every non-empty query token
+// must match some column token:
+//   - len(qw) ≥ 3: |len(tw)-len(qw)| ≤ 2 and word_similarity(qw, tw) ≥ 0.4
+//   - len(qw) < 3: case-insensitive exact token equality
+//
+// At least one query token must be len ≥ 3 (typos). That rejects issue-key
+// queries (ANDR-17 → ANDR + 17) falsely matching "Android login" or "andr
+// filler" (17 has nowhere to land), while still accepting 1-edit typos
+// (tenat → tenant) and multi-token typos (tenat isolaton → tenant isolation).
+func fuzzyWordMatchSQL(qIdx int, columnExpr string) string {
+	return fmt.Sprintf(`(
+				$%d <%% (%s)
+				AND EXISTS (
+					SELECT 1
+					FROM regexp_split_to_table($%d::text, '[^[:alnum:]]+') AS _min(qw)
+					WHERE char_length(_min.qw) >= %d
+				)
+				AND NOT EXISTS (
+					SELECT 1
+					FROM regexp_split_to_table($%d::text, '[^[:alnum:]]+') AS _qw(qw)
+					WHERE char_length(_qw.qw) > 0
+					  AND NOT EXISTS (
+						SELECT 1
+						FROM regexp_split_to_table(%s, '[^[:alnum:]]+') AS _tw(tw)
+						WHERE char_length(_tw.tw) > 0
+						  AND (
+							(
+								char_length(_qw.qw) >= %d
+								AND abs(char_length(_tw.tw) - char_length(_qw.qw)) <= %d
+								AND word_similarity(_qw.qw, _tw.tw) >= %s::float8
+							)
+							OR (
+								char_length(_qw.qw) < %d
+								AND lower(_tw.tw) = lower(_qw.qw)
+							)
+						  )
+					  )
+				)
+			)`, qIdx, columnExpr, qIdx, searchFuzzyMinRunes, qIdx, columnExpr, searchFuzzyMinRunes, searchFuzzyMaxLenDelta, searchWordSimilarityThreshold, searchFuzzyMinRunes)
+}
 
 // SearchTestCasesParams filters cross-project test case search.
 type SearchTestCasesParams struct {
@@ -104,7 +150,19 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 
 	var out []TestCase
 	var next string
+	useFuzzy := q != "" && utf8.RuneCountInString(q) >= searchFuzzyMinRunes
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		if useFuzzy {
+			// Prefer GIN-accelerated <% ; threshold is transaction-local so the
+			// default 0.6 does not reject 1-edit typos on short words (~0.44).
+			if _, err := tx.Exec(ctx,
+				`SELECT set_config('pg_trgm.word_similarity_threshold', $1, true)`,
+				searchWordSimilarityThreshold,
+			); err != nil {
+				return fmt.Errorf("postgres: set word_similarity_threshold: %w", err)
+			}
+		}
+
 		args := []any{}
 		add := func(v any) int {
 			args = append(args, v)
@@ -189,6 +247,48 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 			qIdx := add(q)
 			prefixIdx := add(prefix)
 			substrIdx := add(substr)
+
+			fuzzyArm := ""
+			fuzzyRank := ""
+			if useFuzzy {
+				// Word-level trigram (<%) on indexed title / automation_key / issue keys.
+				// Fuzzy-only hits keep a low continuous score so exact/FTS/ILIKE stay above.
+				titleFuzzy := fuzzyWordMatchSQL(qIdx, "tc.title")
+				autoFuzzy := fuzzyWordMatchSQL(qIdx, "tc.automation_key")
+				issueFuzzy := fuzzyWordMatchSQL(qIdx, "ilz.external_key")
+				issueRankFuzzy := fuzzyWordMatchSQL(qIdx, "ilzr.external_key")
+				fuzzyArm = fmt.Sprintf(`
+				OR %s
+				OR (tc.automation_key IS NOT NULL AND %s)
+				OR EXISTS (
+					SELECT 1 FROM issue_links ilz
+					WHERE ilz.tenant_id = tc.tenant_id
+					  AND ilz.test_case_id = tc.id
+					  AND ilz.deleted_at IS NULL
+					  AND %s
+				)`, titleFuzzy, autoFuzzy, issueFuzzy)
+				fuzzyRank = fmt.Sprintf(`
+				+ CASE
+					WHEN %s THEN word_similarity($%d, tc.title) * 0.05
+					ELSE 0
+				  END
+				+ CASE
+					WHEN tc.automation_key IS NOT NULL AND %s
+					THEN word_similarity($%d, tc.automation_key) * 0.04
+					ELSE 0
+				  END
+				+ CASE
+					WHEN EXISTS (
+						SELECT 1 FROM issue_links ilzr
+						WHERE ilzr.tenant_id = tc.tenant_id
+						  AND ilzr.test_case_id = tc.id
+						  AND ilzr.deleted_at IS NULL
+						  AND %s
+					) THEN 0.04
+					ELSE 0
+				  END`, titleFuzzy, qIdx, autoFuzzy, qIdx, issueRankFuzzy)
+			}
+
 			filter += fmt.Sprintf(`
 			  AND (
 				(
@@ -213,7 +313,8 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 						OR ilm.external_key ILIKE $%d ESCAPE '\'
 					  )
 				)
-			  )`, qIdx, qIdx, prefixIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, qIdx, prefixIdx)
+				%s
+			  )`, qIdx, qIdx, prefixIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, qIdx, prefixIdx, fuzzyArm)
 
 			rankExpr = fmt.Sprintf(`(
 				COALESCE(
@@ -248,7 +349,8 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 				  END
 				+ CASE WHEN tc.title ILIKE $%d ESCAPE '\' THEN 40 ELSE 0 END
 				+ CASE WHEN COALESCE(array_to_string(tc.tags, ' '), '') ILIKE $%d ESCAPE '\' THEN 20 ELSE 0 END
-			)`, qIdx, qIdx, prefixIdx, qIdx, substrIdx, qIdx, prefixIdx, substrIdx, substrIdx)
+				%s
+			)`, qIdx, qIdx, prefixIdx, qIdx, substrIdx, qIdx, prefixIdx, substrIdx, substrIdx, fuzzyRank)
 		}
 
 		orderBy := `tc.updated_at DESC, tc.id DESC`

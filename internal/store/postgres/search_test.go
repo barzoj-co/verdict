@@ -118,3 +118,188 @@ func TestSearchStoreCasesAndSuites(t *testing.T) {
 		t.Fatalf("suite search: %#v err=%v", suites, err)
 	}
 }
+
+func TestSearchStoreFuzzyTypoTolerance(t *testing.T) {
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "fzzy-"+uuid.NewString()[:8], "Fuzzy", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	actor, actorType := "admin", "human"
+
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "FZ", Name: "Fuzzy", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tenantCase, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "tenant isolation checks", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactCase, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "tenat exact title", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	quietCase, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "sunny landlord flow", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	androidCase, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "Android login", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	andrFiller, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "andr filler 16", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkedCase, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "linked android coverage", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.CreateIssueLink(ctx, tenantID, linkedCase.Code, postgres.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "ANDR-17", VerificationStatus: "unverified", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "tenat", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !searchContainsID(hits, tenantCase.ID) {
+		t.Fatalf("q=tenat should fuzzy-match tenant case: %#v", hitTitles(hits))
+	}
+	if !searchContainsID(hits, exactCase.ID) {
+		t.Fatalf("q=tenat should ILIKE-match exact case: %#v", hitTitles(hits))
+	}
+	idxExact, idxFuzzy := -1, -1
+	for i, h := range hits {
+		if h.ID == exactCase.ID {
+			idxExact = i
+		}
+		if h.ID == tenantCase.ID {
+			idxFuzzy = i
+		}
+	}
+	if idxExact < 0 || idxFuzzy < 0 || idxExact >= idxFuzzy {
+		t.Fatalf("exact should rank above fuzzy: exact=%d fuzzy=%d titles=%v", idxExact, idxFuzzy, hitTitles(hits))
+	}
+
+	andrHits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "ANDR-17", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searchContainsID(andrHits, androidCase.ID) {
+		t.Fatalf("q=ANDR-17 must not fuzzy-match unlinked Android login: %#v", hitTitles(andrHits))
+	}
+	if searchContainsID(andrHits, andrFiller.ID) {
+		t.Fatalf("q=ANDR-17 must not fuzzy-match andr filler title: %#v", hitTitles(andrHits))
+	}
+	if !searchContainsID(andrHits, linkedCase.ID) {
+		t.Fatalf("q=ANDR-17 should still match linked external_key: %#v", hitTitles(andrHits))
+	}
+
+	multiHits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "tenat isolaton", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !searchContainsID(multiHits, tenantCase.ID) {
+		t.Fatalf("q=tenat isolaton should fuzzy-match tenant isolation: %#v", hitTitles(multiHits))
+	}
+
+	shortHits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "te", Limit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searchContainsID(shortHits, quietCase.ID) {
+		t.Fatalf("q=te must not fuzzy-hit sunny landlord: %#v", hitTitles(shortHits))
+	}
+
+	for i := 0; i < 4; i++ {
+		if _, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+			ProjectID: proj.ID,
+			Title:     "tenant page " + uuid.NewString()[:8],
+			Priority:  "medium", Status: "active", CreatedBy: actor,
+		}, actor, actorType); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seen := map[uuid.UUID]bool{}
+	cursor := ""
+	for page := 0; page < 5; page++ {
+		pageHits, next, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+			Q: "tenat", Limit: 2, Cursor: cursor,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pageHits) == 0 {
+			break
+		}
+		for _, h := range pageHits {
+			if seen[h.ID] {
+				t.Fatalf("cursor pagination duplicated %s on page %d", h.ID, page)
+			}
+			seen[h.ID] = true
+		}
+		if next == "" {
+			break
+		}
+		cursor = next
+	}
+	if len(seen) < 3 {
+		t.Fatalf("expected stable multi-page fuzzy cursor walk, saw %d unique hits", len(seen))
+	}
+}
+
+func searchContainsID(hits []postgres.TestCase, id uuid.UUID) bool {
+	for _, h := range hits {
+		if h.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func hitTitles(hits []postgres.TestCase) []string {
+	out := make([]string, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, h.Title)
+	}
+	return out
+}
