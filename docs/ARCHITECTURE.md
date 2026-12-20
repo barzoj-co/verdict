@@ -44,11 +44,11 @@ Shared error shape (`ProblemDetails`) and cursor pagination primitives live in `
 
 ### Roles
 
-1. **Admin** (`VERDICT_ADMIN_DATABASE_URL`, optional): used with `-bootstrap-roles` to create `verdict_migrator` / `verdict_app`, and to create the `pg_trgm` extension. Requires a `CREATEROLE` or superuser connection. Passwords are set only at `CREATE ROLE` time.
-2. **Migrator** (`VERDICT_MIGRATOR_DATABASE_URL`, required): applies embedded SQL migrations (`//go:embed` under `migrations/`). Owns schema objects. Has `SELECT/INSERT/UPDATE/DELETE` for migrations; never `TRUNCATE`.
+1. **Admin** (`VERDICT_ADMIN_DATABASE_URL`, optional): used with `-bootstrap-roles` to create `verdict_migrator` / `verdict_app`, grant migrator `BYPASSRLS` (so FORCE RLS backfills succeed), and install required extensions (`pg_trgm`). Requires a `CREATEROLE` or superuser connection. Passwords are set only at `CREATE ROLE` time. Migrations never run `CREATE EXTENSION` as `verdict_migrator`.
+2. **Migrator** (`VERDICT_MIGRATOR_DATABASE_URL`, required): applies embedded SQL migrations (`//go:embed` under `migrations/`). Owns schema objects. Has `SELECT/INSERT/UPDATE/DELETE` for migrations; never `TRUNCATE`. Holds `BYPASSRLS` so owner DML under `FORCE ROW LEVEL SECURITY` can evolve existing rows; never used for runtime traffic.
 3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool as `verdict_app`. Startup asserts `current_user = verdict_app` and rejects `rolsuper` / `rolbypassrls`.
 
-`EnsureRoles` / `EnsureExtensions` and `Migrate` run under a PostgreSQL advisory lock so concurrent process starts do not race.
+`EnsureRoles` / `EnsureExtensions` and `Migrate` run under a PostgreSQL advisory lock so concurrent process starts do not race. Before migrate, Open checks that `pg_trgm` is installed and returns an actionable error if bootstrap was skipped.
 
 ### Deployment modes (`REQ-TEN-005`)
 
@@ -56,7 +56,7 @@ Same binary, configured only via environment:
 
 | Variable | Meaning |
 |---|---|
-| `VERDICT_MODE` | `multi` (default) or `single` |
+| `VERDICT_MODE` | `multi` (default when empty) or `single`; other values are rejected |
 | `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single`; upserts a deterministic tenant id derived from the slug |
 
 `Store.WithTenant(ctx, tenantID, fn)` opens a transaction and sets `set_config('app.tenant_id', tenantID.String(), true)` (transaction-local) before running `fn`.
@@ -101,7 +101,7 @@ On every tenant-owned table listed above:
 ## Packaging
 
 - Multi-stage `Dockerfile`: Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot`
-- `compose.yml` runs the Go server with `postgres:16-alpine` and `-bootstrap-roles` for one-command local startup
+- `compose.yml` runs the Go server with `postgres:16-alpine` and `-bootstrap-roles` (roles + `pg_trgm`) for one-command local startup
 
 ## CI baseline
 

@@ -241,7 +241,7 @@ func TestVerdictAppDeleteRejectedOnEveryTable(t *testing.T) {
 
 	fixture := seedTwinCatalog(t, admin)
 
-	denyDelete := func(name, sql string, args ...any) {
+	denyDML := func(name, sql string, args ...any) {
 		t.Helper()
 		tx, err := store.Pool().Begin(ctx)
 		if err != nil {
@@ -253,26 +253,30 @@ func TestVerdictAppDeleteRejectedOnEveryTable(t *testing.T) {
 		}
 		_, err = tx.Exec(ctx, sql, args...)
 		if err == nil {
-			t.Fatalf("%s: expected DELETE rejection", name)
+			t.Fatalf("%s: expected privilege rejection", name)
 		}
 		if !isInsufficientPrivilege(err) {
 			t.Fatalf("%s: expected 42501, got: %v", name, err)
 		}
 	}
 
-	denyDelete("tenants", `DELETE FROM tenants WHERE id = $1`, fixture.tenantA)
-	denyDelete("api_tokens", `DELETE FROM api_tokens WHERE tenant_id = $1`, fixture.tenantA)
-	denyDelete("projects", `DELETE FROM projects WHERE id = $1`, fixture.projectA)
-	denyDelete("test_suites", `DELETE FROM test_suites WHERE id = $1`, fixture.suiteA)
-	denyDelete("test_cases", `DELETE FROM test_cases WHERE id = $1`, fixture.caseA)
-	denyDelete("test_case_revisions", `DELETE FROM test_case_revisions WHERE id = $1`, fixture.revisionA)
-	denyDelete("issue_links", `DELETE FROM issue_links WHERE id = $1`, fixture.linkA)
-	denyDelete("test_runs", `DELETE FROM test_runs WHERE id = $1`, fixture.runA)
-	denyDelete("test_run_expected_cases", `DELETE FROM test_run_expected_cases WHERE run_id = $1`, fixture.runA)
-	denyDelete("ci_ingests", `DELETE FROM ci_ingests WHERE id = $1`, fixture.ingestA)
-	denyDelete("test_results", `DELETE FROM test_results WHERE id = $1`, fixture.resultA)
-	denyDelete("unmapped_results", `DELETE FROM unmapped_results WHERE id = $1`, fixture.unmappedA)
-	denyDelete("audit_log", `DELETE FROM audit_log WHERE tenant_id = $1`, fixture.tenantA)
+	denyDML("tenants", `DELETE FROM tenants WHERE id = $1`, fixture.tenantA)
+	denyDML("api_tokens", `DELETE FROM api_tokens WHERE tenant_id = $1`, fixture.tenantA)
+	denyDML("projects", `DELETE FROM projects WHERE id = $1`, fixture.projectA)
+	denyDML("test_suites", `DELETE FROM test_suites WHERE id = $1`, fixture.suiteA)
+	denyDML("test_cases", `DELETE FROM test_cases WHERE id = $1`, fixture.caseA)
+	denyDML("test_case_revisions", `DELETE FROM test_case_revisions WHERE id = $1`, fixture.revisionA)
+	denyDML("issue_links", `DELETE FROM issue_links WHERE id = $1`, fixture.linkA)
+	denyDML("test_runs", `DELETE FROM test_runs WHERE id = $1`, fixture.runA)
+	denyDML("test_run_expected_cases", `DELETE FROM test_run_expected_cases WHERE run_id = $1`, fixture.runA)
+	denyDML("ci_ingests", `DELETE FROM ci_ingests WHERE id = $1`, fixture.ingestA)
+	denyDML("test_results", `DELETE FROM test_results WHERE id = $1`, fixture.resultA)
+	denyDML("unmapped_results", `DELETE FROM unmapped_results WHERE id = $1`, fixture.unmappedA)
+	denyDML("audit_log", `DELETE FROM audit_log WHERE tenant_id = $1`, fixture.tenantA)
+
+	for _, table := range append(append([]string{}, tenantOwnedTables...), "tenants") {
+		denyDML("truncate_"+table, fmt.Sprintf(`TRUNCATE %s`, table))
+	}
 }
 
 func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {

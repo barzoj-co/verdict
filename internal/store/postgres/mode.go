@@ -19,13 +19,15 @@ const (
 	ModeSingle Mode = "single"
 )
 
-// ParseMode maps VERDICT_MODE to a Mode. Empty or unknown values default to multi.
-func ParseMode(raw string) Mode {
+// ParseMode maps VERDICT_MODE to a Mode. Empty defaults to multi; unknown values error.
+func ParseMode(raw string) (Mode, error) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", string(ModeMulti):
+		return ModeMulti, nil
 	case string(ModeSingle):
-		return ModeSingle
+		return ModeSingle, nil
 	default:
-		return ModeMulti
+		return "", fmt.Errorf("postgres: unknown VERDICT_MODE %q (want multi or single)", strings.TrimSpace(raw))
 	}
 }
 

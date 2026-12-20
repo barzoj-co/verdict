@@ -15,13 +15,16 @@ import (
 )
 
 func main() {
-	bootstrapRoles := flag.Bool("bootstrap-roles", false, "create verdict_migrator and verdict_app using VERDICT_ADMIN_DATABASE_URL")
+	bootstrapRoles := flag.Bool("bootstrap-roles", false, "create verdict_migrator/verdict_app and install required extensions (pg_trgm) using VERDICT_ADMIN_DATABASE_URL")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	mode := postgres.ParseMode(os.Getenv("VERDICT_MODE"))
+	mode, err := postgres.ParseMode(os.Getenv("VERDICT_MODE"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	cfg := postgres.Config{
 		AdminDSN:          os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
 		MigratorDSN:       os.Getenv("VERDICT_MIGRATOR_DATABASE_URL"),

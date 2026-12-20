@@ -175,6 +175,8 @@ func TestAppendOnlyStorageLevel(t *testing.T) {
 	runDenied("delete tenants", `DELETE FROM tenants WHERE id = $1`, tenantID)
 	runDenied("delete audit_log", `DELETE FROM audit_log WHERE tenant_id = $1`, tenantID)
 	runDenied("update audit_log", `UPDATE audit_log SET action = 'tampered' WHERE tenant_id = $1`, tenantID)
+	runDenied("truncate tenants", `TRUNCATE tenants`)
+	runDenied("truncate audit_log", `TRUNCATE audit_log`)
 }
 
 func TestLiveHTTPHealthAndReadyz(t *testing.T) {

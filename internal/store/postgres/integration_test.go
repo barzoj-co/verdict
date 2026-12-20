@@ -273,6 +273,27 @@ func TestEnsureExtensions(t *testing.T) {
 	if err := EnsureExtensions(ctx, cfg.AdminDSN); err != nil {
 		t.Fatalf("EnsureExtensions: %v", err)
 	}
+
+	admin, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	var bypass bool
+	if err := admin.QueryRow(ctx, `
+		SELECT rolbypassrls FROM pg_roles WHERE rolname = 'verdict_migrator'`).Scan(&bypass); err != nil {
+		t.Fatal(err)
+	}
+	if !bypass {
+		t.Fatal("EnsureExtensions must leave verdict_migrator with BYPASSRLS")
+	}
+}
+
+func TestRequireExtensions(t *testing.T) {
+	t.Parallel()
+	if err := requireExtensions(context.Background(), "postgres://127.0.0.1:1/nope?sslmode=disable"); err == nil {
+		t.Fatal("expected connection failure")
+	}
 }
 
 func TestOpenSingleTenantMode(t *testing.T) {

@@ -65,7 +65,7 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 
 	if !migratorExists {
 		stmt := fmt.Sprintf(
-			`CREATE ROLE verdict_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD %s`,
+			`CREATE ROLE verdict_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT BYPASSRLS PASSWORD %s`,
 			quoteLiteral(migratorPassword),
 		)
 		if _, err := pool.Exec(ctx, stmt); err != nil {
@@ -80,6 +80,12 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 		if _, err := pool.Exec(ctx, stmt); err != nil {
 			return fmt.Errorf("postgres: create app role: %w", err)
 		}
+	}
+
+	// Migrator must bypass FORCE RLS so forward migrations can backfill existing rows.
+	// Never grant BYPASSRLS to verdict_app (asserted at Open).
+	if err := ensureMigratorBypassRLS(ctx, pool); err != nil {
+		return err
 	}
 
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO verdict_migrator`, pgxQuoteIdent(dbName))); err != nil {
@@ -100,7 +106,8 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-// EnsureExtensions creates database extensions that require elevated privileges.
+// EnsureExtensions creates database extensions that require elevated privileges
+// and ensures verdict_migrator has BYPASSRLS for FORCE RLS backfills.
 // Safe to call repeatedly; used when AdminDSN is available without BootstrapRoles.
 func EnsureExtensions(ctx context.Context, adminDSN string) error {
 	if adminDSN == "" {
@@ -111,12 +118,47 @@ func EnsureExtensions(ctx context.Context, adminDSN string) error {
 		return fmt.Errorf("postgres: open admin pool for extensions: %w", err)
 	}
 	defer pool.Close()
+	if err := ensureMigratorBypassRLS(ctx, pool); err != nil {
+		return err
+	}
 	return ensureExtensions(ctx, pool)
+}
+
+func ensureMigratorBypassRLS(ctx context.Context, pool *pgxpool.Pool) error {
+	var exists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'verdict_migrator')`).Scan(&exists); err != nil {
+		return fmt.Errorf("postgres: check migrator role for BYPASSRLS: %w", err)
+	}
+	if !exists {
+		return nil
+	}
+	if _, err := pool.Exec(ctx, `ALTER ROLE verdict_migrator WITH BYPASSRLS`); err != nil {
+		return fmt.Errorf("postgres: grant migrator BYPASSRLS: %w", err)
+	}
+	return nil
 }
 
 func ensureExtensions(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
 		return fmt.Errorf("postgres: create extension pg_trgm: %w", err)
+	}
+	return nil
+}
+
+// requireExtensions checks that migrations can proceed without superuser CREATE EXTENSION.
+func requireExtensions(ctx context.Context, dsn string) error {
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("postgres: open pool to check extensions: %w", err)
+	}
+	defer pool.Close()
+
+	var installed bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`).Scan(&installed); err != nil {
+		return fmt.Errorf("postgres: check extension pg_trgm: %w", err)
+	}
+	if !installed {
+		return fmt.Errorf("postgres: extension pg_trgm not installed; run bootstrap with VERDICT_ADMIN_DATABASE_URL and -bootstrap-roles")
 	}
 	return nil
 }

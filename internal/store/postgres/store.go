@@ -74,6 +74,9 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 				return err
 			}
 		}
+		if err := requireExtensions(ctx, cfg.MigratorDSN); err != nil {
+			return err
+		}
 		return Migrate(ctx, cfg.MigratorDSN)
 	}); err != nil {
 		return nil, err

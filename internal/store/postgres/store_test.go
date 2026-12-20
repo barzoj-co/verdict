@@ -22,12 +22,28 @@ func TestParseMode(t *testing.T) {
 		"MULTI":    ModeMulti,
 		"single":   ModeSingle,
 		"Single":   ModeSingle,
-		"other":    ModeMulti,
 		" single ": ModeSingle,
 	}
 	for in, want := range cases {
-		if got := ParseMode(in); got != want {
+		got, err := ParseMode(in)
+		if err != nil {
+			t.Fatalf("ParseMode(%q): unexpected error: %v", in, err)
+		}
+		if got != want {
 			t.Fatalf("ParseMode(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestParseModeInvalid(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"other", "dual", "1", "multi-tenant"} {
+		got, err := ParseMode(in)
+		if err == nil {
+			t.Fatalf("ParseMode(%q): expected error, got %q", in, got)
+		}
+		if got != "" {
+			t.Fatalf("ParseMode(%q): expected empty mode on error, got %q", in, got)
 		}
 	}
 }
