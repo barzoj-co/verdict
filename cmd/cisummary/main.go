@@ -5,50 +5,78 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/barzoj-co/verdict/internal/cisummary"
 )
 
 func main() {
-	ingestPath := flag.String("ingest", "verdict-ingest.json", "path to ingest response JSON")
-	junitPath := flag.String("junit", "e2e-junit.xml", "path to JUnit XML")
-	outPath := flag.String("out", "verdict-pr-summary.md", "markdown output path")
-	flag.Parse()
-
-	if err := run(*ingestPath, *junitPath, *outPath); err != nil {
+	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "cisummary: %v\n", err)
 		os.Exit(1)
 	}
 }
 
-func run(ingestPath, junitPath, outPath string) error {
-	ingestFile, err := os.Open(ingestPath)
-	if err != nil {
-		return fmt.Errorf("open ingest: %w", err)
-	}
-	defer ingestFile.Close() //nolint:errcheck
+func run() (err error) {
+	ingestPath := flag.String("ingest", "verdict-ingest.json", "path to ingest response JSON")
+	junitPath := flag.String("junit", "e2e-junit.xml", "path to JUnit XML")
+	outPath := flag.String("out", "verdict-pr-summary.md", "markdown output path")
+	flag.Parse()
 
-	in, err := cisummary.ParseIngestJSON(ingestFile)
-	if err != nil {
-		return err
+	ingestFile, openErr := os.Open(*ingestPath)
+	if openErr != nil {
+		return fmt.Errorf("open ingest: %w", openErr)
+	}
+	in, parseErr := cisummary.ParseIngestJSON(ingestFile)
+	if closeErr := ingestFile.Close(); closeErr != nil && parseErr == nil {
+		parseErr = fmt.Errorf("close ingest: %w", closeErr)
+	}
+	if parseErr != nil {
+		return parseErr
 	}
 
-	junitFile, err := os.Open(junitPath)
-	if err != nil {
-		return fmt.Errorf("open junit: %w", err)
+	junitFile, openErr := os.Open(*junitPath)
+	if openErr != nil {
+		return fmt.Errorf("open junit: %w", openErr)
 	}
-	defer junitFile.Close() //nolint:errcheck
-
-	j, err := cisummary.ParseJUnitCounts(junitFile)
-	if err != nil {
-		return err
+	j, parseErr := cisummary.ParseJUnitCounts(junitFile)
+	if closeErr := junitFile.Close(); closeErr != nil && parseErr == nil {
+		parseErr = fmt.Errorf("close junit: %w", closeErr)
+	}
+	if parseErr != nil {
+		return parseErr
 	}
 
 	md := cisummary.FormatMarkdown(cisummary.Combine(j, in))
-	tmp := outPath + ".tmp"
-	if err := os.WriteFile(tmp, []byte(md), 0o644); err != nil {
+	return writeAtomic(*outPath, md)
+}
+
+func writeAtomic(path, body string) (err error) {
+	dir := filepath.Dir(path)
+	if dir == "" {
+		dir = "."
+	}
+	tmp, createErr := os.CreateTemp(dir, ".cisummary-*.tmp")
+	if createErr != nil {
+		return createErr
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err = io.WriteString(tmp, body); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	return os.Rename(tmp, outPath)
+	if err = tmp.Close(); err != nil {
+		return fmt.Errorf("close output: %w", err)
+	}
+	if err = os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	return nil
 }

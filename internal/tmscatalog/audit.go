@@ -2,8 +2,8 @@ package tmscatalog
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -81,10 +81,17 @@ func AuditActive() AuditResult {
 }
 
 // CollectDeclaredKeys walks Go sources under dir for declareAutomationKey markers.
+// Reads are confined to dir via os.Root so paths from WalkDir cannot escape.
 func CollectDeclaredKeys(dir string) ([]string, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close() //nolint:errcheck
+
 	seen := map[string]struct{}{}
 	var keys []string
-	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+	walkErr := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -94,7 +101,7 @@ func CollectDeclaredKeys(dir string) ([]string, error) {
 		if !strings.HasSuffix(path, ".go") {
 			return nil
 		}
-		raw, readErr := os.ReadFile(path)
+		raw, readErr := fs.ReadFile(root.FS(), path)
 		if readErr != nil {
 			return readErr
 		}
@@ -108,8 +115,8 @@ func CollectDeclaredKeys(dir string) ([]string, error) {
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	if walkErr != nil {
+		return nil, walkErr
 	}
 	sort.Strings(keys)
 	return keys, nil
