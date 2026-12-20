@@ -47,8 +47,15 @@ func (f *catalogHandlerStore) GetProjectByKey(_ context.Context, _ uuid.UUID, ke
 	p := f.project
 	return &p, nil
 }
-func (f *catalogHandlerStore) UpdateProject(_ context.Context, _ uuid.UUID, key string, in postgres.UpdateProjectInput, _, _ string) (*postgres.Project, error) {
-	if f.project.Key != key || f.project.DeletedAt != nil {
+func (f *catalogHandlerStore) GetProjectByID(_ context.Context, _ uuid.UUID, id uuid.UUID, includeDeleted bool) (*postgres.Project, error) {
+	if f.project.ID != id || (!includeDeleted && f.project.DeletedAt != nil) {
+		return nil, postgres.ErrNotFound
+	}
+	p := f.project
+	return &p, nil
+}
+func (f *catalogHandlerStore) UpdateProject(_ context.Context, _ uuid.UUID, id uuid.UUID, in postgres.UpdateProjectInput, _, _ string) (*postgres.Project, error) {
+	if f.project.ID != id || f.project.DeletedAt != nil {
 		return nil, postgres.ErrNotFound
 	}
 	if in.Name != nil {
@@ -59,8 +66,8 @@ func (f *catalogHandlerStore) UpdateProject(_ context.Context, _ uuid.UUID, key 
 	}
 	return &f.project, nil
 }
-func (f *catalogHandlerStore) DeleteProject(_ context.Context, _ uuid.UUID, key string, actor, _ string) error {
-	if f.project.Key != key || f.project.DeletedAt != nil {
+func (f *catalogHandlerStore) DeleteProject(_ context.Context, _ uuid.UUID, id uuid.UUID, actor, _ string) error {
+	if f.project.ID != id || f.project.DeletedAt != nil {
 		return postgres.ErrNotFound
 	}
 	now := time.Now().UTC()
@@ -155,7 +162,7 @@ func (f *catalogHandlerStore) UpdateTestCase(_ context.Context, _ uuid.UUID, id 
 		return nil, postgres.ErrNotFound
 	}
 	if f.tc.Version != in.ExpectedVersion {
-		return nil, postgres.ErrConflict
+		return nil, postgres.ErrVersionConflict
 	}
 	if in.Title != nil {
 		f.tc.Title = *in.Title

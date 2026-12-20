@@ -55,7 +55,7 @@ func TestCatalogStoreProjectsSuitesCases(t *testing.T) {
 		t.Fatalf("get project: %#v err=%v", got, err)
 	}
 	name := "TMS2"
-	upd, err := store.UpdateProject(ctx, tenantID, "TMS", postgres.UpdateProjectInput{
+	upd, err := store.UpdateProject(ctx, tenantID, proj.ID, postgres.UpdateProjectInput{
 		Name: &name, UpdatedBy: actor,
 	}, actor, actorType)
 	if err != nil || upd.Name != "TMS2" {
@@ -232,7 +232,7 @@ func TestCatalogStoreProjectsSuitesCases(t *testing.T) {
 	_, err = store.UpdateTestCase(ctx, tenantID, tc.ID, postgres.UpdateTestCaseInput{
 		ExpectedVersion: 1, Title: &title, UpdatedBy: actor,
 	}, actor, actorType)
-	if !errors.Is(err, postgres.ErrConflict) {
+	if !errors.Is(err, postgres.ErrVersionConflict) {
 		t.Fatalf("stale update: %v", err)
 	}
 
@@ -259,14 +259,46 @@ func TestCatalogStoreProjectsSuitesCases(t *testing.T) {
 		t.Fatalf("unsuited case: %#v err=%v", unsuited, err)
 	}
 
-	if err := store.DeleteProject(ctx, tenantID, "ANDR", actor, actorType); err != nil {
+	andrSuite, err := store.CreateSuite(ctx, tenantID, postgres.CreateSuiteInput{
+		ProjectID: other.ID, Name: "AndrRoot", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil || andrSuite.Code != "TS-ANDR-1" {
+		t.Fatalf("andr suite: %#v err=%v", andrSuite, err)
+	}
+	if err := store.DeleteProject(ctx, tenantID, other.ID, actor, actorType); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.GetProjectByKey(ctx, tenantID, "ANDR", false); !errors.Is(err, postgres.ErrNotFound) {
 		t.Fatalf("deleted project: %v", err)
 	}
-	if _, err := store.GetProjectByKey(ctx, tenantID, "ANDR", true); err != nil {
+	tomb, err := store.GetProjectByKey(ctx, tenantID, "ANDR", true)
+	if err != nil || tomb.ID != other.ID || tomb.DeletedAt == nil {
+		t.Fatalf("tombstone get: %#v err=%v", tomb, err)
+	}
+	if _, err := store.CreateSuite(ctx, tenantID, postgres.CreateSuiteInput{
+		ProjectID: other.ID, Name: "late", CreatedBy: actor,
+	}, actor, actorType); !errors.Is(err, postgres.ErrNotFound) {
+		t.Fatalf("suite on deleted project: %v", err)
+	}
+	recreated, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "ANDR", Name: "Android again", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
 		t.Fatal(err)
+	}
+	live, err := store.GetProjectByKey(ctx, tenantID, "ANDR", true)
+	if err != nil || live.ID != recreated.ID || live.DeletedAt != nil {
+		t.Fatalf("prefer live project: %#v err=%v", live, err)
+	}
+	nextAndr, err := store.CreateSuite(ctx, tenantID, postgres.CreateSuiteInput{
+		ProjectID: recreated.ID, Name: "AndrNext", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil || nextAndr.Code != "TS-ANDR-2" {
+		t.Fatalf("reused key suite code: %#v err=%v", nextAndr, err)
+	}
+	gotByID, err := store.GetProjectByID(ctx, tenantID, recreated.ID, false)
+	if err != nil || gotByID.Key != "ANDR" {
+		t.Fatalf("get by id: %#v err=%v", gotByID, err)
 	}
 
 	// concurrent case creates

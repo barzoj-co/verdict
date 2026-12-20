@@ -185,11 +185,17 @@ func (s *Store) CreateProject(ctx context.Context, tenantID uuid.UUID, in Create
 		out.Description = in.Description
 		out.CreatedBy = in.CreatedBy
 		out.UpdatedBy = in.CreatedBy
+		var suiteSeq, caseSeq int64
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(MAX(suite_seq), 0), COALESCE(MAX(case_seq), 0)
+			FROM projects WHERE key = $1`, in.Key).Scan(&suiteSeq, &caseSeq); err != nil {
+			return err
+		}
 		err := tx.QueryRow(ctx, `
-			INSERT INTO projects (tenant_id, id, key, name, description, created_by, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $6)
+			INSERT INTO projects (tenant_id, id, key, name, description, created_by, updated_by, suite_seq, case_seq)
+			VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8)
 			RETURNING created_at, updated_at`,
-			tenantID, out.ID, in.Key, in.Name, in.Description, in.CreatedBy,
+			tenantID, out.ID, in.Key, in.Name, in.Description, in.CreatedBy, suiteSeq, caseSeq,
 		).Scan(&out.CreatedAt, &out.UpdatedAt)
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -253,7 +259,9 @@ func (s *Store) GetProjectByKey(ctx context.Context, tenantID uuid.UUID, key str
 		return scanProject(ctx, tx, tenantID, `
 			SELECT id, key, name, description, created_at, created_by, updated_at, updated_by, deleted_at, deleted_by
 			FROM projects
-			WHERE key = $1 AND ($2 OR deleted_at IS NULL)`, &out, key, includeDeleted)
+			WHERE key = $1 AND ($2 OR deleted_at IS NULL)
+			ORDER BY (deleted_at IS NULL) DESC, deleted_at DESC NULLS LAST
+			LIMIT 1`, &out, key, includeDeleted)
 	})
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrNotFound
@@ -264,13 +272,31 @@ func (s *Store) GetProjectByKey(ctx context.Context, tenantID uuid.UUID, key str
 	return &out, nil
 }
 
-// UpdateProject patches a project by key.
-func (s *Store) UpdateProject(ctx context.Context, tenantID uuid.UUID, key string, in UpdateProjectInput, actor, actorType string) (*Project, error) {
+// GetProjectByID fetches a project by id.
+func (s *Store) GetProjectByID(ctx context.Context, tenantID, projectID uuid.UUID, includeDeleted bool) (*Project, error) {
+	var out Project
+	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		return scanProject(ctx, tx, tenantID, `
+			SELECT id, key, name, description, created_at, created_by, updated_at, updated_by, deleted_at, deleted_by
+			FROM projects
+			WHERE id = $1 AND ($2 OR deleted_at IS NULL)`, &out, projectID, includeDeleted)
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("postgres: get project by id: %w", err)
+	}
+	return &out, nil
+}
+
+// UpdateProject patches a project by id.
+func (s *Store) UpdateProject(ctx context.Context, tenantID, projectID uuid.UUID, in UpdateProjectInput, actor, actorType string) (*Project, error) {
 	var out Project
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		if err := scanProject(ctx, tx, tenantID, `
 			SELECT id, key, name, description, created_at, created_by, updated_at, updated_by, deleted_at, deleted_by
-			FROM projects WHERE key = $1 AND deleted_at IS NULL`, &out, key); err != nil {
+			FROM projects WHERE id = $1 AND deleted_at IS NULL`, &out, projectID); err != nil {
 			return err
 		}
 		name := out.Name
@@ -288,11 +314,14 @@ func (s *Store) UpdateProject(ctx context.Context, tenantID uuid.UUID, key strin
 			RETURNING name, description, updated_at, updated_by`,
 			out.ID, name, desc, in.UpdatedBy,
 		).Scan(&out.Name, &out.Description, &out.UpdatedAt, &out.UpdatedBy)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
 		return insertAudit(ctx, tx, tenantID, actor, actorType, "project.update", "project", out.ID.String(), map[string]any{
-			"key": key, "name": name,
+			"key": out.Key, "name": name,
 		})
 	})
 	if errors.Is(err, ErrNotFound) {
@@ -304,15 +333,16 @@ func (s *Store) UpdateProject(ctx context.Context, tenantID uuid.UUID, key strin
 	return &out, nil
 }
 
-// DeleteProject soft-deletes a project by key.
-func (s *Store) DeleteProject(ctx context.Context, tenantID uuid.UUID, key string, actor, actorType string) error {
+// DeleteProject soft-deletes a project by id.
+func (s *Store) DeleteProject(ctx context.Context, tenantID, projectID uuid.UUID, actor, actorType string) error {
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		var id uuid.UUID
+		var key string
 		err := tx.QueryRow(ctx, `
 			UPDATE projects
 			SET deleted_at = now(), deleted_by = $2, updated_at = now(), updated_by = $2
-			WHERE key = $1 AND deleted_at IS NULL
-			RETURNING id`, key, actor).Scan(&id)
+			WHERE id = $1 AND deleted_at IS NULL
+			RETURNING id, key`, projectID, actor).Scan(&id, &key)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -353,7 +383,7 @@ func (s *Store) CreateSuite(ctx context.Context, tenantID uuid.UUID, in CreateSu
 			var parentProject uuid.UUID
 			var deleted *time.Time
 			err := tx.QueryRow(ctx, `
-				SELECT project_id, deleted_at FROM test_suites WHERE id = $1`, *in.ParentID).
+				SELECT project_id, deleted_at FROM test_suites WHERE id = $1 FOR UPDATE`, *in.ParentID).
 				Scan(&parentProject, &deleted)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
@@ -386,13 +416,16 @@ func (s *Store) CreateSuite(ctx context.Context, tenantID uuid.UUID, in CreateSu
 			tenantID, out.ID, in.ProjectID, in.ParentID, out.Code, in.Name, in.Description, in.CreatedBy,
 		).Scan(&out.CreatedAt, &out.UpdatedAt)
 		if err != nil {
+			if isUniqueViolation(err) {
+				return ErrConflict
+			}
 			return err
 		}
 		return insertAudit(ctx, tx, tenantID, actor, actorType, "suite.create", "test_suite", out.ID.String(), map[string]any{
 			"code": out.Code, "project_key": projectKey,
 		})
 	})
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRef) {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRef) || errors.Is(err, ErrConflict) {
 		return nil, err
 	}
 	if err != nil {
@@ -538,6 +571,15 @@ func (s *Store) UpdateSuite(ctx context.Context, tenantID uuid.UUID, suiteID uui
 		if err := loadSuiteByID(ctx, tx, tenantID, suiteID, false, &out); err != nil {
 			return err
 		}
+		if err := lockLiveProject(ctx, tx, out.ProjectID); err != nil {
+			return err
+		}
+		if err := lockLiveSuite(ctx, tx, suiteID); err != nil {
+			return err
+		}
+		if err := loadSuiteByID(ctx, tx, tenantID, suiteID, false, &out); err != nil {
+			return err
+		}
 		name := out.Name
 		desc := out.Description
 		parent := out.ParentID
@@ -556,7 +598,7 @@ func (s *Store) UpdateSuite(ctx context.Context, tenantID uuid.UUID, suiteID uui
 				var parentProject uuid.UUID
 				var deleted *time.Time
 				err := tx.QueryRow(ctx, `
-					SELECT project_id, deleted_at FROM test_suites WHERE id = $1`, *parent).
+					SELECT project_id, deleted_at FROM test_suites WHERE id = $1 FOR UPDATE`, *parent).
 					Scan(&parentProject, &deleted)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return ErrNotFound
@@ -594,6 +636,9 @@ func (s *Store) UpdateSuite(ctx context.Context, tenantID uuid.UUID, suiteID uui
 			RETURNING parent_id, name, description, updated_at, updated_by`,
 			suiteID, name, desc, parent, in.UpdatedBy,
 		).Scan(&out.ParentID, &out.Name, &out.Description, &out.UpdatedAt, &out.UpdatedBy)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
@@ -613,13 +658,20 @@ func (s *Store) UpdateSuite(ctx context.Context, tenantID uuid.UUID, suiteID uui
 // DeleteSuite soft-deletes an empty suite (no non-deleted children or cases).
 func (s *Store) DeleteSuite(ctx context.Context, tenantID, suiteID uuid.UUID, actor, actorType string) error {
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM test_suites WHERE id = $1 AND deleted_at IS NULL)`, suiteID).Scan(&exists); err != nil {
+		var projectID uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT project_id FROM test_suites WHERE id = $1 AND deleted_at IS NULL`, suiteID).Scan(&projectID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
 			return err
 		}
-		if !exists {
-			return ErrNotFound
+		if err := lockLiveProject(ctx, tx, projectID); err != nil {
+			return err
+		}
+		if err := lockLiveSuite(ctx, tx, suiteID); err != nil {
+			return err
 		}
 		var childSuites, childCases int
 		if err := tx.QueryRow(ctx, `
@@ -674,7 +726,7 @@ func (s *Store) CreateTestCase(ctx context.Context, tenantID uuid.UUID, in Creat
 			var suiteProject uuid.UUID
 			var deleted *time.Time
 			err := tx.QueryRow(ctx, `
-				SELECT project_id, deleted_at FROM test_suites WHERE id = $1`, *in.SuiteID).
+				SELECT project_id, deleted_at FROM test_suites WHERE id = $1 FOR UPDATE`, *in.SuiteID).
 				Scan(&suiteProject, &deleted)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
@@ -901,8 +953,11 @@ func (s *Store) UpdateTestCase(ctx context.Context, tenantID uuid.UUID, caseID u
 		if err := loadCaseByID(ctx, tx, tenantID, caseID, false, &out); err != nil {
 			return err
 		}
+		if err := lockLiveProject(ctx, tx, out.ProjectID); err != nil {
+			return err
+		}
 		if out.Version != in.ExpectedVersion {
-			return ErrConflict
+			return ErrVersionConflict
 		}
 		if in.Title != nil {
 			out.Title = *in.Title
@@ -943,7 +998,7 @@ func (s *Store) UpdateTestCase(ctx context.Context, tenantID uuid.UUID, caseID u
 				var suiteProject uuid.UUID
 				var deleted *time.Time
 				err := tx.QueryRow(ctx, `
-					SELECT project_id, deleted_at FROM test_suites WHERE id = $1`, *sid).
+					SELECT project_id, deleted_at FROM test_suites WHERE id = $1 FOR UPDATE`, *sid).
 					Scan(&suiteProject, &deleted)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return ErrNotFound
@@ -978,7 +1033,7 @@ func (s *Store) UpdateTestCase(ctx context.Context, tenantID uuid.UUID, caseID u
 			newRev, in.UpdatedBy, in.ExpectedVersion,
 		).Scan(&out.Version, &out.UpdatedAt, &out.UpdatedBy, &out.SuiteID, &out.AutomationKey)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrConflict
+			return ErrVersionConflict
 		}
 		if err != nil {
 			if isUniqueViolation(err) {
@@ -1004,7 +1059,7 @@ func (s *Store) UpdateTestCase(ctx context.Context, tenantID uuid.UUID, caseID u
 			"code": out.Code, "version": out.Version,
 		})
 	})
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRef) || errors.Is(err, ErrConflict) {
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRef) || errors.Is(err, ErrConflict) || errors.Is(err, ErrVersionConflict) {
 		return nil, err
 	}
 	if err != nil {
@@ -1016,6 +1071,18 @@ func (s *Store) UpdateTestCase(ctx context.Context, tenantID uuid.UUID, caseID u
 // DeleteTestCase soft-deletes a case.
 func (s *Store) DeleteTestCase(ctx context.Context, tenantID, caseID uuid.UUID, actor, actorType string) error {
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var projectID uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT project_id FROM test_cases WHERE id = $1 AND deleted_at IS NULL`, caseID).Scan(&projectID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := lockLiveProject(ctx, tx, projectID); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE test_cases
 			SET deleted_at = now(), deleted_by = $2, updated_at = now(), updated_by = $2
@@ -1063,6 +1130,26 @@ func (s *Store) ResolveSuiteRef(ctx context.Context, tenantID uuid.UUID, project
 		return nil, fmt.Errorf("postgres: resolve suite: %w", err)
 	}
 	return &out, nil
+}
+
+func lockLiveProject(ctx context.Context, tx pgx.Tx, projectID uuid.UUID) error {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT id FROM projects WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, projectID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
+func lockLiveSuite(ctx context.Context, tx pgx.Tx, suiteID uuid.UUID) error {
+	var id uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT id FROM test_suites WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, suiteID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
 func insertAudit(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, actor, actorType, action, entityType, entityID string, details map[string]any) error {

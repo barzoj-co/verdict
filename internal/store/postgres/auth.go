@@ -20,6 +20,9 @@ var ErrNotFound = errors.New("postgres: not found")
 // ErrConflict indicates a uniqueness conflict (e.g. tenant slug).
 var ErrConflict = errors.New("postgres: conflict")
 
+// ErrVersionConflict indicates a stale optimistic-concurrency version.
+var ErrVersionConflict = errors.New("postgres: version conflict")
+
 // Tenant is an operator-managed tenant registry row.
 type Tenant struct {
 	ID        uuid.UUID

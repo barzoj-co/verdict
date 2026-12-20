@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -54,8 +55,15 @@ func (f *catalogFakeStore) GetProjectByKey(_ context.Context, _ uuid.UUID, key s
 	p := f.project
 	return &p, nil
 }
-func (f *catalogFakeStore) UpdateProject(_ context.Context, _ uuid.UUID, key string, in postgres.UpdateProjectInput, _, _ string) (*postgres.Project, error) {
-	if f.project.Key != key || f.project.DeletedAt != nil {
+func (f *catalogFakeStore) GetProjectByID(_ context.Context, _ uuid.UUID, id uuid.UUID, includeDeleted bool) (*postgres.Project, error) {
+	if f.project.ID != id || (!includeDeleted && f.project.DeletedAt != nil) {
+		return nil, postgres.ErrNotFound
+	}
+	p := f.project
+	return &p, nil
+}
+func (f *catalogFakeStore) UpdateProject(_ context.Context, _ uuid.UUID, id uuid.UUID, in postgres.UpdateProjectInput, _, _ string) (*postgres.Project, error) {
+	if f.project.ID != id || f.project.DeletedAt != nil {
 		return nil, postgres.ErrNotFound
 	}
 	if in.Name != nil {
@@ -66,8 +74,8 @@ func (f *catalogFakeStore) UpdateProject(_ context.Context, _ uuid.UUID, key str
 	}
 	return &f.project, nil
 }
-func (f *catalogFakeStore) DeleteProject(_ context.Context, _ uuid.UUID, key string, actor, _ string) error {
-	if f.project.Key != key || f.project.DeletedAt != nil {
+func (f *catalogFakeStore) DeleteProject(_ context.Context, _ uuid.UUID, id uuid.UUID, actor, _ string) error {
+	if f.project.ID != id || f.project.DeletedAt != nil {
 		return postgres.ErrNotFound
 	}
 	now := time.Now().UTC()
@@ -180,7 +188,7 @@ func (f *catalogFakeStore) UpdateTestCase(_ context.Context, _ uuid.UUID, id uui
 		return nil, postgres.ErrNotFound
 	}
 	if f.conflictUpdate || f.tc.Version != in.ExpectedVersion {
-		return nil, postgres.ErrConflict
+		return nil, postgres.ErrVersionConflict
 	}
 	if f.invalidRef {
 		return nil, postgres.ErrInvalidRef
@@ -406,6 +414,16 @@ func TestCatalogServiceFull(t *testing.T) {
 	if _, err := svc.UpdateTestCase(ctx, rw, tc.Code, UpdateTestCaseInput{IfMatch: &ifMatch, Title: &newTitle}); !errors.Is(err, ErrPrecondition) {
 		t.Fatalf("stale if-match: %v", err)
 	}
+	store.conflictUpdate = true
+	cur := updCase.Version
+	curMatch := fmt.Sprintf(`"%d"`, cur)
+	if _, err := svc.UpdateTestCase(ctx, rw, tc.Code, UpdateTestCaseInput{IfMatch: &curMatch, Title: &newTitle}); !errors.Is(err, ErrPrecondition) {
+		t.Fatalf("if-match race: %v", err)
+	}
+	if _, err := svc.UpdateTestCase(ctx, rw, tc.Code, UpdateTestCaseInput{Version: &cur, Title: &newTitle}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("version race: %v", err)
+	}
+	store.conflictUpdate = false
 	if _, err := svc.UpdateTestCase(ctx, rw, tc.Code, UpdateTestCaseInput{Title: &newTitle}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("missing version: %v", err)
 	}
@@ -415,6 +433,18 @@ func TestCatalogServiceFull(t *testing.T) {
 	}
 	if err := svc.DeleteProject(ctx, admin, "TMS"); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := svc.GetSuite(ctx, admin, suite.Code, false, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("suite after project delete: %v", err)
+	}
+	if _, err := svc.GetTestCase(ctx, admin, tc.Code, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("case after project delete: %v", err)
+	}
+	if _, err := svc.ListTestCaseRevisions(ctx, admin, tc.Code); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("revisions after project delete: %v", err)
+	}
+	if _, err := svc.GetSuite(ctx, admin, suite.Code, false, true); err != nil {
+		t.Fatalf("admin include_deleted suite: %v", err)
 	}
 
 	if tags := normalizeTags([]string{" a ", "", "b", "a"}); len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {

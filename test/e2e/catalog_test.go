@@ -170,6 +170,17 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		})
 		projectScopedSecret = scopedTok.Secret
 
+		andrSuite := mustJSON(t, mux, http.MethodPost, "/v1/projects/ANDR/suites", adminA.Secret, map[string]any{
+			"name": "AndrRoot",
+		})
+		if andrSuite.Code != http.StatusCreated {
+			t.Fatalf("andr suite: %d %s", andrSuite.Code, andrSuite.Body.String())
+		}
+		var andrSuiteBody struct {
+			Code string `json:"code"`
+		}
+		mustDecode(t, andrSuite.Body, &andrSuiteBody)
+
 		del := mustJSON(t, mux, http.MethodDelete, "/v1/projects/ANDR", adminA.Secret, nil)
 		if del.Code != http.StatusNoContent {
 			t.Fatalf("delete project: %d %s", del.Code, del.Body.String())
@@ -181,6 +192,35 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		inc := mustJSON(t, mux, http.MethodGet, "/v1/projects/ANDR?include_deleted=true", adminA.Secret, nil)
 		if inc.Code != http.StatusOK || !strings.Contains(inc.Body.String(), "deleted_at") {
 			t.Fatalf("include_deleted get: %d %s", inc.Code, inc.Body.String())
+		}
+		childGone := mustJSON(t, mux, http.MethodGet, "/v1/suites/"+andrSuiteBody.Code, adminA.Secret, nil)
+		if childGone.Code != http.StatusNotFound {
+			t.Fatalf("suite after project delete: %d %s", childGone.Code, childGone.Body.String())
+		}
+		recreate := mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{
+			"key": "ANDR", "name": "Android again",
+		})
+		if recreate.Code != http.StatusCreated {
+			t.Fatalf("recreate key: %d %s", recreate.Code, recreate.Body.String())
+		}
+		var recreateBody struct {
+			ID string `json:"id"`
+		}
+		mustDecode(t, recreate.Body, &recreateBody)
+		preferLive := mustJSON(t, mux, http.MethodGet, "/v1/projects/ANDR?include_deleted=true", adminA.Secret, nil)
+		var liveBody struct {
+			ID        string  `json:"id"`
+			DeletedAt *string `json:"deleted_at"`
+		}
+		mustDecode(t, preferLive.Body, &liveBody)
+		if preferLive.Code != http.StatusOK || liveBody.ID != recreateBody.ID || liveBody.DeletedAt != nil {
+			t.Fatalf("prefer live project: %d %s", preferLive.Code, preferLive.Body.String())
+		}
+		nextSuite := mustJSON(t, mux, http.MethodPost, "/v1/projects/ANDR/suites", adminA.Secret, map[string]any{
+			"name": "AndrNext",
+		})
+		if nextSuite.Code != http.StatusCreated || !strings.Contains(nextSuite.Body.String(), `"TS-ANDR-2"`) {
+			t.Fatalf("reused key suite code: %d %s", nextSuite.Code, nextSuite.Body.String())
 		}
 	})
 
@@ -336,10 +376,10 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		}
 
 		created := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
-			"title":          "Login flow",
-			"suite_ref":      suiteBody.Code,
-			"description":    "desc",
-			"preconditions":  "user exists",
+			"title":         "Login flow",
+			"suite_ref":     suiteBody.Code,
+			"description":   "desc",
+			"preconditions": "user exists",
 			"steps": []map[string]string{
 				{"action": "open", "expected": "page"},
 				{"action": "submit", "expected": "ok"},

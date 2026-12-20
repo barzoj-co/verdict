@@ -32,8 +32,9 @@ type CatalogStore interface {
 	CreateProject(ctx context.Context, tenantID uuid.UUID, in postgres.CreateProjectInput, actor, actorType string) (*postgres.Project, error)
 	ListProjects(ctx context.Context, tenantID uuid.UUID, includeDeleted, restrict bool, allowedIDs []uuid.UUID) ([]postgres.Project, error)
 	GetProjectByKey(ctx context.Context, tenantID uuid.UUID, key string, includeDeleted bool) (*postgres.Project, error)
-	UpdateProject(ctx context.Context, tenantID uuid.UUID, key string, in postgres.UpdateProjectInput, actor, actorType string) (*postgres.Project, error)
-	DeleteProject(ctx context.Context, tenantID uuid.UUID, key string, actor, actorType string) error
+	GetProjectByID(ctx context.Context, tenantID, projectID uuid.UUID, includeDeleted bool) (*postgres.Project, error)
+	UpdateProject(ctx context.Context, tenantID, projectID uuid.UUID, in postgres.UpdateProjectInput, actor, actorType string) (*postgres.Project, error)
+	DeleteProject(ctx context.Context, tenantID, projectID uuid.UUID, actor, actorType string) error
 
 	CreateSuite(ctx context.Context, tenantID uuid.UUID, in postgres.CreateSuiteInput, actor, actorType string) (*postgres.TestSuite, error)
 	ListSuites(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListSuitesParams) ([]postgres.TestSuite, error)
@@ -93,7 +94,7 @@ func mapStoreErr(err error) error {
 	switch {
 	case errors.Is(err, postgres.ErrNotFound):
 		return ErrNotFound
-	case errors.Is(err, postgres.ErrConflict):
+	case errors.Is(err, postgres.ErrConflict), errors.Is(err, postgres.ErrVersionConflict):
 		return ErrConflict
 	case errors.Is(err, postgres.ErrInvalidRef):
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -107,8 +108,7 @@ func (s *CatalogService) CreateProject(ctx context.Context, p *auth.Principal, k
 	if err := requireAdmin(p); err != nil {
 		return nil, err
 	}
-	// Project-scoped tokens must not create projects outside their allowlist.
-	if len(p.ProjectIDs) > 0 {
+	if p.ProjectIDs != nil {
 		return nil, ErrForbidden
 	}
 	key = strings.TrimSpace(key)
@@ -186,7 +186,7 @@ func (s *CatalogService) UpdateProject(ctx context.Context, p *auth.Principal, k
 		}
 		name = &n
 	}
-	out, err := s.Store.UpdateProject(ctx, p.TenantID, key, postgres.UpdateProjectInput{
+	out, err := s.Store.UpdateProject(ctx, p.TenantID, proj.ID, postgres.UpdateProjectInput{
 		Name: name, Description: description, UpdatedBy: p.Name,
 	}, p.Name, string(p.ActorType))
 	return out, mapStoreErr(err)
@@ -208,7 +208,7 @@ func (s *CatalogService) DeleteProject(ctx context.Context, p *auth.Principal, k
 	if !p.AllowedProject(proj.ID) {
 		return ErrNotFound
 	}
-	return mapStoreErr(s.Store.DeleteProject(ctx, p.TenantID, key, p.Name, string(p.ActorType)))
+	return mapStoreErr(s.Store.DeleteProject(ctx, p.TenantID, proj.ID, p.Name, string(p.ActorType)))
 }
 
 // CreateSuite creates a nestable suite.
@@ -294,6 +294,9 @@ func (s *CatalogService) GetSuite(ctx context.Context, p *auth.Principal, suiteR
 	if !p.AllowedProject(suite.ProjectID) {
 		return nil, ErrNotFound
 	}
+	if err := s.requireLiveProject(ctx, p, suite.ProjectID, includeDeleted); err != nil {
+		return nil, err
+	}
 	detail := &SuiteDetail{Suite: *suite}
 	if includeDescendants {
 		desc, cases, err := s.Store.GetSuiteSubtree(ctx, p.TenantID, suite.ID, includeDeleted)
@@ -317,6 +320,9 @@ func (s *CatalogService) UpdateSuite(ctx context.Context, p *auth.Principal, sui
 	}
 	if !p.AllowedProject(suite.ProjectID) {
 		return nil, ErrNotFound
+	}
+	if err := s.requireLiveProject(ctx, p, suite.ProjectID, false); err != nil {
+		return nil, err
 	}
 	in := postgres.UpdateSuiteInput{UpdatedBy: p.Name}
 	if name != nil {
@@ -356,6 +362,9 @@ func (s *CatalogService) DeleteSuite(ctx context.Context, p *auth.Principal, sui
 	}
 	if !p.AllowedProject(suite.ProjectID) {
 		return ErrNotFound
+	}
+	if err := s.requireLiveProject(ctx, p, suite.ProjectID, false); err != nil {
+		return err
 	}
 	return mapStoreErr(s.Store.DeleteSuite(ctx, p.TenantID, suite.ID, p.Name, string(p.ActorType)))
 }
@@ -458,6 +467,7 @@ func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, p
 		}
 		params.SuiteID = &suite.ID
 	}
+	params.Tag = strings.TrimSpace(params.Tag)
 	if params.Status != "" {
 		if _, ok := validStatuses[params.Status]; !ok {
 			return nil, "", fmt.Errorf("%w: invalid status", ErrInvalid)
@@ -482,6 +492,9 @@ func (s *CatalogService) GetTestCase(ctx context.Context, p *auth.Principal, cas
 	if !p.AllowedProject(out.ProjectID) {
 		return nil, ErrNotFound
 	}
+	if err := s.requireLiveProject(ctx, p, out.ProjectID, includeDeleted); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -497,7 +510,10 @@ func (s *CatalogService) ListTestCaseRevisions(ctx context.Context, p *auth.Prin
 	if !p.AllowedProject(tc.ProjectID) {
 		return nil, ErrNotFound
 	}
-	// Revision history remains readable after soft delete (append-only audit trail).
+	if err := s.requireLiveProject(ctx, p, tc.ProjectID, false); err != nil {
+		return nil, err
+	}
+	// Revision history remains readable after the case itself is soft-deleted.
 	return s.Store.ListTestCaseRevisions(ctx, p.TenantID, strings.TrimSpace(caseRef))
 }
 
@@ -528,6 +544,9 @@ func (s *CatalogService) UpdateTestCase(ctx context.Context, p *auth.Principal, 
 	}
 	if !p.AllowedProject(tc.ProjectID) {
 		return nil, ErrNotFound
+	}
+	if err := s.requireLiveProject(ctx, p, tc.ProjectID, false); err != nil {
+		return nil, err
 	}
 	expected, fromHeader, err := resolveExpectedVersion(in.Version, in.IfMatch)
 	if err != nil {
@@ -603,6 +622,12 @@ func (s *CatalogService) UpdateTestCase(ctx context.Context, p *auth.Principal, 
 		storeIn.SuiteID = &suitePtr
 	}
 	out, err := s.Store.UpdateTestCase(ctx, p.TenantID, tc.ID, storeIn, p.Name, string(p.ActorType))
+	if errors.Is(err, postgres.ErrVersionConflict) {
+		if fromHeader {
+			return nil, ErrPrecondition
+		}
+		return nil, ErrConflict
+	}
 	return out, mapStoreErr(err)
 }
 
@@ -617,6 +642,9 @@ func (s *CatalogService) DeleteTestCase(ctx context.Context, p *auth.Principal, 
 	}
 	if !p.AllowedProject(tc.ProjectID) {
 		return ErrNotFound
+	}
+	if err := s.requireLiveProject(ctx, p, tc.ProjectID, false); err != nil {
+		return err
 	}
 	return mapStoreErr(s.Store.DeleteTestCase(ctx, p.TenantID, tc.ID, p.Name, string(p.ActorType)))
 }
@@ -634,6 +662,17 @@ func (s *CatalogService) requireProject(ctx context.Context, p *auth.Principal, 
 		return nil, ErrNotFound
 	}
 	return proj, nil
+}
+
+func (s *CatalogService) requireLiveProject(ctx context.Context, p *auth.Principal, projectID uuid.UUID, includeDeleted bool) error {
+	proj, err := s.Store.GetProjectByID(ctx, p.TenantID, projectID, includeDeleted)
+	if err != nil {
+		return mapStoreErr(err)
+	}
+	if !p.AllowedProject(proj.ID) {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func normalizeTags(in []string) []string {
