@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -375,11 +376,52 @@ func TestImmutabilityTriggersBlockPrivilegedMutation(t *testing.T) {
 	deny("api_tokens project_ids", `UPDATE api_tokens SET project_ids = ARRAY[$1]::uuid[] WHERE id = $2`, uuid.New(), fixture.tokenA)
 	deny("api_tokens delete", `DELETE FROM api_tokens WHERE id = $1`, fixture.tokenA)
 
-	// Soft-revoke then reject un-revoke via trigger.
+	denyAsApp := func(name, sql string, args ...any) {
+		t.Helper()
+		tx, err := store.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, fixture.tenantA.String()); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, sql, args...)
+		if err == nil {
+			t.Fatalf("%s: expected rejection", name)
+		}
+		if !isInsufficientPrivilege(err) && !isCheckViolation(err) {
+			t.Fatalf("%s: expected immutability denial, got: %v", name, err)
+		}
+	}
+
+	// revoked_by without revoked_at fails for both runtime and privileged roles.
+	deny("api_tokens revoked_by without revoked_at",
+		`UPDATE api_tokens SET revoked_by = 'sneaky' WHERE id = $1`, fixture.tokenA)
+	denyAsApp("app revoked_by without revoked_at",
+		`UPDATE api_tokens SET revoked_by = 'sneaky' WHERE id = $1`, fixture.tokenA)
+
+	// Allowed: advance last_used_at, then reject clear/backdate.
+	touchedAt := time.Now().UTC().Truncate(time.Microsecond)
+	mustExec(t, admin, `UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`, fixture.tokenA, touchedAt)
+	deny("api_tokens clear last_used_at",
+		`UPDATE api_tokens SET last_used_at = NULL WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens backdate last_used_at",
+		`UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`, fixture.tokenA, touchedAt.Add(-time.Hour))
+	denyAsApp("app clear last_used_at",
+		`UPDATE api_tokens SET last_used_at = NULL WHERE id = $1`, fixture.tokenA)
+	denyAsApp("app backdate last_used_at",
+		`UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`, fixture.tokenA, touchedAt.Add(-time.Hour))
+
+	// Soft-revoke then reject un-revoke and revoked_by overwrite via trigger.
 	mustExec(t, admin, `UPDATE api_tokens SET revoked_at = now(), revoked_by = 'e2e' WHERE id = $1`, fixture.tokenA)
 	deny("api_tokens unrevoke", `UPDATE api_tokens SET revoked_at = NULL WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens overwrite revoked_by",
+		`UPDATE api_tokens SET revoked_by = 'other' WHERE id = $1`, fixture.tokenA)
+	denyAsApp("app overwrite revoked_by",
+		`UPDATE api_tokens SET revoked_by = 'other' WHERE id = $1`, fixture.tokenA)
 
-	// Allowed mutable columns still work for the runtime role.
+	// Allowed mutable columns still work for the runtime role (advance last_used_at).
 	tx, err := store.Pool().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -388,8 +430,9 @@ func TestImmutabilityTriggersBlockPrivilegedMutation(t *testing.T) {
 	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, fixture.tenantA.String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, fixture.tokenA); err != nil {
-		t.Fatalf("last_used_at should be allowed: %v", err)
+	if _, err := tx.Exec(ctx, `UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`,
+		fixture.tokenA, touchedAt.Add(time.Second)); err != nil {
+		t.Fatalf("advancing last_used_at should be allowed: %v", err)
 	}
 }
 

@@ -230,7 +230,7 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 ### Domain schema
 
 - `tenants` — operator-managed registry
-- `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete); migration `013` column `UPDATE` on `revoked_at`/`revoked_by`/`last_used_at` only for `verdict_app`, plus `BEFORE UPDATE OR DELETE` trigger blocking credential/identity mutation, un-revoke, and physical delete
+- `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete); migration `013` column `UPDATE` on `revoked_at`/`revoked_by`/`last_used_at` only for `verdict_app`, plus `BEFORE UPDATE OR DELETE` trigger blocking credential/identity mutation, un-revoke, `revoked_by` without/after revoke, non-monotonic `last_used_at`, and physical delete
 - `projects` — per-tenant keys; `suite_seq` / `case_seq` monotonic counters
 - `test_suites` — nestable tree; codes `TS-<KEY>-<n>`
 - `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; weighted `search_tsv` generated column (migration `010`); `current_revision`; no `requirement_refs`

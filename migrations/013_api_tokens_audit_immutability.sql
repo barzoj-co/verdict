@@ -25,6 +25,25 @@ BEGIN
       USING ERRCODE = 'check_violation';
   END IF;
 
+  -- revoked_by may only be set together with the initial revoke; never without
+  -- revoked_at, and never overwritten after revoke.
+  IF OLD.revoked_at IS NOT NULL AND NEW.revoked_by IS DISTINCT FROM OLD.revoked_by THEN
+    RAISE EXCEPTION 'api_tokens: cannot change revoked_by after revoke'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.revoked_by IS DISTINCT FROM OLD.revoked_by AND NEW.revoked_at IS NULL THEN
+    RAISE EXCEPTION 'api_tokens: cannot set revoked_by without revoked_at'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
+  -- last_used_at is monotonic: once set it cannot clear or move backward.
+  IF OLD.last_used_at IS NOT NULL
+     AND (NEW.last_used_at IS NULL OR NEW.last_used_at < OLD.last_used_at)
+  THEN
+    RAISE EXCEPTION 'api_tokens: last_used_at cannot clear or move backward'
+      USING ERRCODE = 'check_violation';
+  END IF;
+
   IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
      OR NEW.id IS DISTINCT FROM OLD.id
      OR NEW.name IS DISTINCT FROM OLD.name
