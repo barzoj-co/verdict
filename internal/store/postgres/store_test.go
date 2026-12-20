@@ -3,12 +3,71 @@ package postgres
 import (
 	"context"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestQuoteLiteral(t *testing.T) {
 	t.Parallel()
 	if got := quoteLiteral(`o'reilly`); got != `'o''reilly'` {
 		t.Fatalf("quoteLiteral: got %q", got)
+	}
+}
+
+func TestParseMode(t *testing.T) {
+	t.Parallel()
+	cases := map[string]Mode{
+		"":         ModeMulti,
+		"multi":    ModeMulti,
+		"MULTI":    ModeMulti,
+		"single":   ModeSingle,
+		"Single":   ModeSingle,
+		"other":    ModeMulti,
+		" single ": ModeSingle,
+	}
+	for in, want := range cases {
+		if got := ParseMode(in); got != want {
+			t.Fatalf("ParseMode(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestDefaultTenantIDStable(t *testing.T) {
+	t.Parallel()
+	a := DefaultTenantID("default")
+	b := DefaultTenantID("default")
+	c := DefaultTenantID("other")
+	if a != b {
+		t.Fatal("DefaultTenantID must be stable for the same slug")
+	}
+	if a == c {
+		t.Fatal("different slugs must not collide")
+	}
+	if a == uuid.Nil {
+		t.Fatal("unexpected nil uuid")
+	}
+}
+
+func TestEnsureDefaultTenantMultiNoop(t *testing.T) {
+	t.Parallel()
+	s := &Store{}
+	id, err := s.EnsureDefaultTenant(context.Background(), ModeMulti, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != uuid.Nil {
+		t.Fatalf("expected nil id in multi mode, got %s", id)
+	}
+}
+
+func TestEnsureDefaultTenantRequiresSlug(t *testing.T) {
+	t.Parallel()
+	s := &Store{pool: nil}
+	if _, err := s.EnsureDefaultTenant(context.Background(), ModeSingle, ""); err == nil {
+		t.Fatal("expected error for empty slug")
+	}
+	if _, err := s.EnsureDefaultTenant(context.Background(), ModeSingle, "default"); err == nil {
+		t.Fatal("expected error for nil pool")
 	}
 }
 

@@ -37,19 +37,22 @@ func TestStoreOpenMigratePingTenant(t *testing.T) {
 		t.Fatalf("Migrate again: %v", err)
 	}
 
-	tenantID := uuid.NewString()
+	tenantID := uuid.New()
 	adminPool, err := pgxpool.New(ctx, cfg.AdminDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer adminPool.Close()
-	if _, err := adminPool.Exec(ctx, `INSERT INTO tenants (id, name) VALUES ($1::uuid, 'integration') ON CONFLICT DO NOTHING`, tenantID); err != nil {
+	if _, err := adminPool.Exec(ctx, `
+		INSERT INTO tenants (id, slug, name)
+		VALUES ($1, $2, 'integration')
+		ON CONFLICT (id) DO NOTHING`, tenantID, "integration-"+tenantID.String()[:8]); err != nil {
 		t.Fatal(err)
 	}
 
 	err = store.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		var name string
-		if err := tx.QueryRow(ctx, `SELECT name FROM tenants WHERE id = $1::uuid`, tenantID).Scan(&name); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT name FROM tenants WHERE id = $1`, tenantID).Scan(&name); err != nil {
 			return err
 		}
 		if name != "integration" {
@@ -176,11 +179,17 @@ func TestWithTenantError(t *testing.T) {
 	defer store.Close()
 
 	want := context.Canceled
-	err = store.WithTenant(ctx, "00000000-0000-0000-0000-000000000001", func(ctx context.Context, tx pgx.Tx) error {
+	err = store.WithTenant(ctx, uuid.MustParse("00000000-0000-0000-0000-000000000001"), func(ctx context.Context, tx pgx.Tx) error {
 		return want
 	})
 	if err != want {
 		t.Fatalf("WithTenant error: got %v", err)
+	}
+
+	if err := store.WithTenant(ctx, uuid.Nil, func(ctx context.Context, tx pgx.Tx) error {
+		return nil
+	}); err == nil {
+		t.Fatal("expected error for nil tenant id")
 	}
 }
 
@@ -245,6 +254,87 @@ func TestMigrateInvalidDSN(t *testing.T) {
 	if err := Migrate(context.Background(), "postgres://127.0.0.1:1/nope?sslmode=disable"); err == nil {
 		t.Fatal("expected migrate failure")
 	}
+}
+
+func TestEnsureExtensions(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	if err := EnsureExtensions(ctx, ""); err == nil {
+		t.Fatal("expected error for empty admin DSN")
+	}
+	if err := EnsureExtensions(ctx, "postgres://127.0.0.1:1/nope?sslmode=disable"); err == nil {
+		t.Fatal("expected connection failure")
+	}
+	if err := EnsureExtensions(ctx, cfg.AdminDSN); err != nil {
+		t.Fatalf("EnsureExtensions: %v", err)
+	}
+}
+
+func TestOpenSingleTenantMode(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	slug := "it-single-" + uuid.NewString()[:8]
+	single := cfg
+	single.Mode = ModeSingle
+	single.DefaultTenantSlug = slug
+	store, err := Open(ctx, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	want := DefaultTenantID(slug)
+	if store.DefaultTenant != want {
+		t.Fatalf("DefaultTenant: got %s want %s", store.DefaultTenant, want)
+	}
+	err = store.WithTenant(ctx, store.DefaultTenant, func(ctx context.Context, tx pgx.Tx) error {
+		var got string
+		if err := tx.QueryRow(ctx, `SELECT slug FROM tenants WHERE id = $1`, store.DefaultTenant).Scan(&got); err != nil {
+			return err
+		}
+		if got != slug {
+			t.Fatalf("slug: got %q want %q", got, slug)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bad := cfg
+	bad.Mode = ModeSingle
+	bad.DefaultTenantSlug = ""
+	if _, err := Open(ctx, bad); err == nil {
+		t.Fatal("expected Open to reject single mode without slug")
+	}
+}
+
+func TestOpenWithAdminExtensionsOnly(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Roles already exist from prior Open; exercise AdminDSN extension path without bootstrap.
+	later := cfg
+	later.BootstrapRoles = false
+	store, err := Open(ctx, later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
 }
 
 func integrationConfig() (Config, bool) {

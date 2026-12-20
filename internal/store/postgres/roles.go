@@ -94,6 +94,30 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`); err != nil {
 		return fmt.Errorf("postgres: grant app schema: %w", err)
 	}
+	if err := ensureExtensions(ctx, pool); err != nil {
+		return err
+	}
+	return nil
+}
+
+// EnsureExtensions creates database extensions that require elevated privileges.
+// Safe to call repeatedly; used when AdminDSN is available without BootstrapRoles.
+func EnsureExtensions(ctx context.Context, adminDSN string) error {
+	if adminDSN == "" {
+		return fmt.Errorf("postgres: admin DSN is required to ensure extensions")
+	}
+	pool, err := pgxpool.New(ctx, adminDSN)
+	if err != nil {
+		return fmt.Errorf("postgres: open admin pool for extensions: %w", err)
+	}
+	defer pool.Close()
+	return ensureExtensions(ctx, pool)
+}
+
+func ensureExtensions(ctx context.Context, pool *pgxpool.Pool) error {
+	if _, err := pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
+		return fmt.Errorf("postgres: create extension pg_trgm: %w", err)
+	}
 	return nil
 }
 

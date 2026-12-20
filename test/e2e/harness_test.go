@@ -39,12 +39,14 @@ func TestTenantIsolationStorageLevel(t *testing.T) {
 
 	tenantA := uuid.New()
 	tenantB := uuid.New()
-	mustExec(t, admin, `INSERT INTO tenants (id, name) VALUES ($1, 'tenant-a'), ($2, 'tenant-b')
-		ON CONFLICT (id) DO NOTHING`, tenantA, tenantB)
-	mustExec(t, admin, `INSERT INTO audit_log (tenant_id, actor_type, actor_id, action, entity_type, entity_id)
-		VALUES ($1, 'operator', 'e2e', 'create', 'tenant', $2)`, tenantA, tenantA.String())
-	mustExec(t, admin, `INSERT INTO audit_log (tenant_id, actor_type, actor_id, action, entity_type, entity_id)
-		VALUES ($1, 'operator', 'e2e', 'create', 'tenant', $2)`, tenantB, tenantB.String())
+	mustExec(t, admin, `INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'tenant-a'), ($3, $4, 'tenant-b')
+		ON CONFLICT (id) DO NOTHING`,
+		tenantA, "tenant-a-"+tenantA.String()[:8],
+		tenantB, "tenant-b-"+tenantB.String()[:8])
+	mustExec(t, admin, `INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id)
+		VALUES ($1, 'operator:e2e', 'create', 'tenant', $2)`, tenantA, tenantA.String())
+	mustExec(t, admin, `INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id)
+		VALUES ($1, 'operator:e2e', 'create', 'tenant', $2)`, tenantB, tenantB.String())
 
 	t.Run("query_without_tenant_returns_zero", func(t *testing.T) {
 		var n int
@@ -57,7 +59,7 @@ func TestTenantIsolationStorageLevel(t *testing.T) {
 	})
 
 	t.Run("tenant_a_cannot_read_tenant_b", func(t *testing.T) {
-		err := store.WithTenant(ctx, tenantA.String(), func(ctx context.Context, tx pgx.Tx) error {
+		err := store.WithTenant(ctx, tenantA, func(ctx context.Context, tx pgx.Tx) error {
 			var n int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM tenants WHERE id = $1`, tenantB).Scan(&n); err != nil {
 				return err
@@ -88,8 +90,8 @@ func TestTenantIsolationStorageLevel(t *testing.T) {
 		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantA.String()); err != nil {
 			t.Fatal(err)
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO audit_log (tenant_id, actor_type, actor_id, action, entity_type, entity_id)
-			VALUES ($1, 'operator', 'e2e', 'create', 'tenant', $2)`, tenantB, tenantB.String())
+		_, err = tx.Exec(ctx, `INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id)
+			VALUES ($1, 'operator:e2e', 'create', 'tenant', $2)`, tenantB, tenantB.String())
 		if err == nil {
 			t.Fatal("expected RLS WITH CHECK rejection for cross-tenant INSERT")
 		}
@@ -145,9 +147,10 @@ func TestAppendOnlyStorageLevel(t *testing.T) {
 	defer store.Close()
 
 	tenantID := uuid.New()
-	mustExec(t, admin, `INSERT INTO tenants (id, name) VALUES ($1, 'append-only') ON CONFLICT (id) DO NOTHING`, tenantID)
-	mustExec(t, admin, `INSERT INTO audit_log (tenant_id, actor_type, actor_id, action, entity_type, entity_id)
-		VALUES ($1, 'operator', 'e2e', 'create', 'tenant', $2)`, tenantID, tenantID.String())
+	mustExec(t, admin, `INSERT INTO tenants (id, slug, name) VALUES ($1, $2, 'append-only') ON CONFLICT (id) DO NOTHING`,
+		tenantID, "append-only-"+tenantID.String()[:8])
+	mustExec(t, admin, `INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id)
+		VALUES ($1, 'operator:e2e', 'create', 'tenant', $2)`, tenantID, tenantID.String())
 
 	// Each check uses its own transaction so a permission error does not poison later checks.
 	runDenied := func(name, sql string, args ...any) {
@@ -224,6 +227,11 @@ func isInsufficientPrivilege(err error) bool {
 		strings.Contains(msg, "new row violates")
 }
 
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
 func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
@@ -246,6 +254,7 @@ func testConfig(t *testing.T) postgres.Config {
 		AppPassword:      envFirst("VERDICT_APP_PASSWORD"),
 		MigratorPassword: envFirst("VERDICT_MIGRATOR_PASSWORD"),
 		BootstrapRoles:   true,
+		Mode:             postgres.ModeMulti,
 	}
 }
 

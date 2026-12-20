@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -14,11 +15,14 @@ const bootstrapLockKey int64 = 872364001
 // Store is the PostgreSQL-backed storage handle used by the runtime.
 type Store struct {
 	pool *pgxpool.Pool
+	// DefaultTenant is set in single-tenant mode after EnsureDefaultTenant.
+	DefaultTenant uuid.UUID
 }
 
 // Config controls role bootstrap, migrations, and runtime database access.
 type Config struct {
-	// AdminDSN is optional and used only when BootstrapRoles is true.
+	// AdminDSN is optional and used only when BootstrapRoles is true,
+	// or to create extensions (pg_trgm) when provided without bootstrap.
 	// First boot requires a superuser or CREATEROLE connection.
 	AdminDSN string
 	// MigratorDSN is required and used to apply migrations as verdict_migrator.
@@ -32,6 +36,10 @@ type Config struct {
 	MigratorPassword string
 	// BootstrapRoles creates verdict_migrator / verdict_app via AdminDSN.
 	BootstrapRoles bool
+	// Mode selects single or multi tenant deployment (default multi).
+	Mode Mode
+	// DefaultTenantSlug configures the single tenant when Mode is ModeSingle.
+	DefaultTenantSlug string
 }
 
 // Open optionally bootstraps roles, migrates as verdict_migrator, then opens a verdict_app pool.
@@ -51,9 +59,18 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		lockDSN = cfg.AdminDSN
 	}
 
+	mode := cfg.Mode
+	if mode == "" {
+		mode = ModeMulti
+	}
+
 	if err := withBootstrapLock(ctx, lockDSN, func() error {
 		if cfg.BootstrapRoles {
 			if err := EnsureRoles(ctx, cfg); err != nil {
+				return err
+			}
+		} else if cfg.AdminDSN != "" {
+			if err := EnsureExtensions(ctx, cfg.AdminDSN); err != nil {
 				return err
 			}
 		}
@@ -76,7 +93,15 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &Store{pool: pool}, nil
+
+	store := &Store{pool: pool}
+	tenantID, err := store.EnsureDefaultTenant(ctx, mode, cfg.DefaultTenantSlug)
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	store.DefaultTenant = tenantID
+	return store, nil
 }
 
 func withBootstrapLock(ctx context.Context, dsn string, fn func() error) error {
@@ -140,15 +165,18 @@ func (s *Store) Pool() *pgxpool.Pool {
 	return s.pool
 }
 
-// WithTenant runs fn inside a transaction with app.tenant_id set.
-func (s *Store) WithTenant(ctx context.Context, tenantID string, fn func(ctx context.Context, tx pgx.Tx) error) error {
+// WithTenant runs fn inside a transaction with app.tenant_id set (transaction-local).
+func (s *Store) WithTenant(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	if tenantID == uuid.Nil {
+		return fmt.Errorf("postgres: tenant id is required")
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 
-	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantID.String()); err != nil {
 		return fmt.Errorf("postgres: set tenant: %w", err)
 	}
 	if err := fn(ctx, tx); err != nil {
