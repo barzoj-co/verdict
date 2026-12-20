@@ -33,8 +33,9 @@ func catalogMux(t *testing.T) http.Handler {
 	catalogSvc := &service.CatalogService{Store: store}
 	issueLinkSvc := &service.IssueLinkService{Store: store}
 	searchSvc := &service.SearchService{Store: store}
+	runSvc := &service.RunService{Store: store}
 	return server.NewMuxWithAuth(
-		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc},
+		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc, Runs: runSvc},
 		&server.OperatorAPI{Auth: authSvc},
 		server.Options{OperatorKey: e2eOperatorKey, Tokens: store},
 	)

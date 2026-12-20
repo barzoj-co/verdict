@@ -74,6 +74,7 @@ type IssueCoverageSummary struct {
 	Blocked    int
 	Skipped    int
 	Retest     int
+	Error      int
 	NotRun     int
 }
 
@@ -403,6 +404,8 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 				out.Summary.Skipped++
 			case "retest":
 				out.Summary.Retest++
+			case "error":
+				out.Summary.Error++
 			case "not-run":
 				out.Summary.NotRun++
 			default:
@@ -430,6 +433,7 @@ func loadCaseResultStatuses(ctx context.Context, tx pgx.Tx, caseID uuid.UUID, br
 			FROM test_results trs
 			JOIN test_runs tr ON tr.tenant_id = trs.tenant_id AND tr.id = trs.run_id
 			WHERE trs.test_case_id = $1
+			  AND trs.is_current
 			  AND tr.deleted_at IS NULL
 			  AND tr.git_branch IN ('main', 'master')
 			ORDER BY trs.created_at DESC, trs.id DESC
@@ -440,6 +444,7 @@ func loadCaseResultStatuses(ctx context.Context, tx pgx.Tx, caseID uuid.UUID, br
 			FROM test_results trs
 			JOIN test_runs tr ON tr.tenant_id = trs.tenant_id AND tr.id = trs.run_id
 			WHERE trs.test_case_id = $1
+			  AND trs.is_current
 			  AND tr.deleted_at IS NULL
 			  AND tr.git_branch = $2
 			ORDER BY trs.created_at DESC, trs.id DESC

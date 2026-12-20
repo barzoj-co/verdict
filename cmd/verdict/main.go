@@ -76,7 +76,8 @@ func main() {
 	catalogSvc := &service.CatalogService{Store: store}
 	issueLinkSvc := &service.IssueLinkService{Store: store}
 	searchSvc := &service.SearchService{Store: store}
-	public := &server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc}
+	runSvc := &service.RunService{Store: store}
+	public := &server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc, Runs: runSvc}
 	operator := &server.OperatorAPI{Auth: authSvc}
 
 	addr := envOr("VERDICT_HTTP_ADDR", ":8080")

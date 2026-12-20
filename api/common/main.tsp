@@ -361,6 +361,7 @@ union CoverageResultStatus {
   blocked: "blocked",
   skipped: "skipped",
   retest: "retest",
+  error: "error",
   notRun: "not-run",
 }
 
@@ -417,6 +418,9 @@ model IssueCoverageSummary {
   @doc("Cases whose latest status is retest.")
   retest: int32;
 
+  @doc("Cases whose latest status is error.")
+  error: int32;
+
   @doc("Cases with no matching result on the requested branch.")
   not_run: int32;
 }
@@ -467,6 +471,187 @@ model IssueCoverage {
 
   @doc("Aggregate counts for PR/CI summaries.")
   summary: IssueCoverageSummary;
+}
+
+@doc("Test run source (manual UI/agent vs CI ingest).")
+union TestRunSource {
+  manual: "manual",
+  ci: "ci",
+}
+
+@doc("Test run lifecycle status.")
+union TestRunStatus {
+  running: "running",
+  finished: "finished",
+}
+
+@doc("How the frozen expected case set was selected at run creation.")
+union TestRunScopeKind {
+  suite: "suite",
+  project: "project",
+  filter: "filter",
+  cases: "cases",
+}
+
+@doc("Result status for a case within a run (REQ-RUN-003). Invalid values return 400.")
+union TestResultStatus {
+  passed: "passed",
+  failed: "failed",
+  skipped: "skipped",
+  blocked: "blocked",
+  error: "error",
+}
+
+@doc("Reporter classification derived from the authenticated token (never from the request body).")
+union TestResultReporter {
+  human: "human",
+  agent: "agent",
+  ci: "ci",
+}
+
+@doc("Optional filter applied when scope_kind is filter.")
+model TestRunScopeFilter {
+  @doc("Match cases that have all of these tags (after normalization).")
+  tags?: string[];
+
+  @doc("Match cases with this lifecycle status (typically active).")
+  status?: TestCaseStatus;
+}
+
+@doc("Summary counts for a run's frozen snapshot vs current results (REQ-RUN-007).")
+model TestRunSummary {
+  @doc("Number of cases frozen into the run snapshot at creation.")
+  expected: int32;
+
+  @doc("Current results with status passed.")
+  passed: int32;
+
+  @doc("Current results with status failed.")
+  failed: int32;
+
+  @doc("Current results with status skipped.")
+  skipped: int32;
+
+  @doc("Current results with status blocked.")
+  blocked: int32;
+
+  @doc("Current results with status error.")
+  error: int32;
+
+  @doc("Expected cases with no current result yet.")
+  untested: int32;
+}
+
+@doc("Unified test run with frozen expected-case snapshot (REQ-RUN-001..007).")
+model TestRun {
+  @doc("Run identifier.")
+  id: uuid;
+
+  @doc("Owning project identifier.")
+  project_id: uuid;
+
+  @doc("Owning project key.")
+  project_key: ProjectKey;
+
+  @doc("Optional suite that rooted the frozen subtree (scope_kind=suite).")
+  suite_id?: uuid;
+
+  @doc("How the expected set was selected.")
+  scope_kind: TestRunScopeKind;
+
+  @doc("Filter used when scope_kind is filter.")
+  scope_filter?: TestRunScopeFilter;
+
+  @doc("Display name.")
+  name: string;
+
+  @doc("manual or ci.")
+  source: TestRunSource;
+
+  @doc("running or finished.")
+  status: TestRunStatus;
+
+  @doc("Optional git branch.")
+  branch?: string;
+
+  @doc("Optional commit SHA.")
+  commit_sha?: string;
+
+  @doc("Optional release label.")
+  release?: string;
+
+  @doc("Optional CI pipeline URL.")
+  pipeline_url?: string;
+
+  @doc("When the run started (creation time).")
+  started_at: utcDateTime;
+
+  @doc("When the run was marked finished.")
+  finished_at?: utcDateTime;
+
+  @doc("Creating actor label.")
+  created_by: string;
+
+  @doc("Frozen expected count and current result tallies.")
+  summary: TestRunSummary;
+}
+
+@doc("Optional per-step outcome inside a result payload.")
+model TestStepResult {
+  @doc("Zero-based step index into the case steps snapshot.")
+  @minValue(0)
+  index: int32;
+
+  @doc("Step outcome.")
+  status: TestResultStatus;
+
+  @doc("Optional step notes.")
+  notes?: string;
+}
+
+@doc("A submitted (or historical) result for one case in a run. Append-only with is_current revisions.")
+model TestResult {
+  @doc("Result revision identifier.")
+  id: uuid;
+
+  @doc("Owning run identifier.")
+  run_id: uuid;
+
+  @doc("Case identifier from the frozen snapshot.")
+  case_id: uuid;
+
+  @doc("Case code snapshotted at run creation.")
+  case_code: string;
+
+  @doc("Result status.")
+  status: TestResultStatus;
+
+  @doc("Optional duration in milliseconds.")
+  duration_ms?: int64;
+
+  @doc("Optional free-form notes.")
+  notes?: string;
+
+  @doc("Optional error / failure message.")
+  error_message?: string;
+
+  @doc("Optional artifact URL.")
+  artifact_url?: string;
+
+  @doc("Optional per-step results.")
+  step_results?: TestStepResult[];
+
+  @doc("Reporter derived from the authenticated token (human|agent|ci).")
+  reporter: TestResultReporter;
+
+  @doc("True when this revision is the current result for (run_id, case_id).")
+  is_current: boolean;
+
+  @doc("When superseded, the id of the newer current revision.")
+  superseded_by?: uuid;
+
+  @doc("When this revision was recorded.")
+  created_at: utcDateTime;
 }
 
 @doc("409 when a bare issue_key matches active links from more than one provider.")

@@ -992,6 +992,289 @@ op searchSuites(
   @body body: ProblemDetails;
 };
 
+// ---------------------------------------------------------------------------
+// Test runs & results (REQ-RUN-001..007)
+// ---------------------------------------------------------------------------
+
+@doc("Create a run and freeze its expected case set (REQ-RUN-001). Exactly one scope form is used: suite_ref, case_ids, filter, or project-wide when all are omitted.")
+model CreateTestRunRequest {
+  @doc("Display name.")
+  @minLength(1)
+  @maxLength(256)
+  name: string;
+
+  @doc("Run source. ci:ingest tokens may only create source=ci.")
+  source: TestRunSource;
+
+  @doc("Optional suite UUID or TS-<KEY>-<n> code; freezes that suite and all descendant suites' active cases.")
+  suite_ref?: string;
+
+  @doc("Optional explicit case UUID list (same project, active, not deleted). Empty list → 400. Cross-project/tenant/missing → 400/404.")
+  case_ids?: uuid[];
+
+  @doc("Optional filter (tags and/or status) over active cases in the project. Empty filter object → 400.")
+  filter?: TestRunScopeFilter;
+
+  @doc("Optional git branch.")
+  branch?: string;
+
+  @doc("Optional commit SHA.")
+  commit_sha?: string;
+
+  @doc("Optional release label.")
+  release?: string;
+
+  @doc("Optional CI pipeline URL.")
+  pipeline_url?: string;
+}
+
+@doc("Mark a run finished (REQ-RUN-007). Late results remain accepted.")
+model UpdateTestRunRequest {
+  @doc("Target status; only finished is accepted in v1.")
+  status: TestRunStatus;
+}
+
+@doc("Single result submission body (REQ-RUN-003). reporter is never accepted from the client.")
+model SubmitTestResultRequest {
+  @doc("Case UUID from the frozen snapshot (preferred).")
+  case_id?: uuid;
+
+  @doc("Case code from the frozen snapshot (alternative to case_id).")
+  case_code?: string;
+
+  @doc("Result status.")
+  status: TestResultStatus;
+
+  @doc("Optional duration in milliseconds.")
+  @minValue(0)
+  duration_ms?: int64;
+
+  @doc("Optional notes.")
+  notes?: string;
+
+  @doc("Optional error / failure message.")
+  error_message?: string;
+
+  @doc("Optional artifact URL.")
+  artifact_url?: string;
+
+  @doc("Optional per-step results.")
+  step_results?: TestStepResult[];
+}
+
+@doc("Atomic batch result submission (all-or-nothing on any validation error).")
+model SubmitTestResultsBatchRequest {
+  @doc("Non-empty list of results to submit in one transaction.")
+  @minItems(1)
+  items: SubmitTestResultRequest[];
+}
+
+@route("/v1/projects/{projectKey}/runs")
+@post
+@operationId("createTestRun")
+@summary("Create test run with frozen scope")
+@doc("Create a run and freeze the matching active (status=active, deleted_at IS NULL) case set into test_run_expected_cases. Suite scope includes the entire descendant subtree via recursive CTE. Cases created or activated later are not added (REQ-RUN-001). Writes require agent:rw, admin, or ci:ingest (ci:ingest only for source=ci).")
+op createTestRun(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @body body: CreateTestRunRequest,
+): {
+  @statusCode statusCode: 201;
+  @body body: TestRun;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}/runs")
+@get
+@operationId("listTestRuns")
+@summary("List test runs")
+@doc("List runs for a project with optional branch/source/status filters and cursor pagination. Requires agent:ro, agent:rw, or admin.")
+op listTestRuns(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  ...CursorPageParams,
+
+  @query
+  @doc("Filter by git branch.")
+  branch?: string,
+
+  @query
+  @doc("Filter by source.")
+  source?: TestRunSource,
+
+  @query
+  @doc("Filter by status.")
+  status?: TestRunStatus,
+): {
+  @statusCode statusCode: 200;
+  @body body: CursorPage<TestRun>;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/runs/{runId}")
+@get
+@operationId("getTestRun")
+@summary("Get test run")
+@doc("Get a run with summary counts (expected/passed/failed/skipped/blocked/error/untested). Requires agent:ro, agent:rw, or admin.")
+op getTestRun(
+  @path
+  @doc("Run UUID.")
+  runId: uuid,
+): {
+  @statusCode statusCode: 200;
+  @body body: TestRun;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/runs/{runId}")
+@patch
+@operationId("updateTestRun")
+@summary("Finish test run")
+@doc("Mark a run finished (sets finished_at). Late result submissions remain accepted, audited, and reflected in summary counts (REQ-RUN-007). Requires agent:rw, admin, or ci:ingest.")
+op updateTestRun(
+  @path
+  @doc("Run UUID.")
+  runId: uuid,
+
+  @body body: UpdateTestRunRequest,
+): {
+  @statusCode statusCode: 200;
+  @body body: TestRun;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/runs/{runId}/results")
+@post
+@operationId("submitTestResult")
+@summary("Submit a single test result")
+@doc("Submit one result for a case in the run's frozen snapshot. Invalid status → 400. Case not in snapshot → 400 Problem Details (REQ-RUN-006). Resubmission inserts a new revision, marks the prior is_current=false/superseded_by, and writes an audit entry (REQ-RUN-005). reporter is taken from the token, never the body. Requires agent:rw, admin, or ci:ingest.")
+op submitTestResult(
+  @path
+  @doc("Run UUID.")
+  runId: uuid,
+
+  @body body: SubmitTestResultRequest,
+): {
+  @statusCode statusCode: 201;
+  @body body: TestResult;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/runs/{runId}/results/batch")
+@post
+@operationId("submitTestResultsBatch")
+@summary("Submit test results atomically")
+@doc("Atomic batch submission: any validation error rolls back the entire batch (REQ-RUN-003). Same rules as single submit for snapshot membership, status, reporter, and append-only resubmission. Requires agent:rw, admin, or ci:ingest.")
+op submitTestResultsBatch(
+  @path
+  @doc("Run UUID.")
+  runId: uuid,
+
+  @body body: SubmitTestResultsBatchRequest,
+): {
+  @statusCode statusCode: 201;
+  @body body: {
+    items: TestResult[];
+  };
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/runs/{runId}/results")
+@get
+@operationId("listTestResults")
+@summary("List results for a run")
+@doc("List results for a run. By default only current revisions (is_current=true). Set include_superseded=true for full revision history. Requires agent:ro, agent:rw, or admin.")
+op listTestResults(
+  @path
+  @doc("Run UUID.")
+  runId: uuid,
+
+  ...CursorPageParams,
+
+  @query
+  @doc("When true, include superseded revisions as well as current ones.")
+  include_superseded?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: CursorPage<TestResult>;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
 @route("/v1/issues/coverage")
 @get
 @operationId("getIssueCoverage")
