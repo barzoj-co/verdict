@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -141,5 +142,82 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 	}
 	if _, err := store.ListIssueLinks(ctx, tenantID, "TC-TMS-999"); err == nil {
 		t.Fatal("expected not found for missing case")
+	}
+}
+
+func TestIssueLinkConcurrentAttachDuringUnlink(t *testing.T) {
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "race-"+uuid.NewString()[:8], "Race", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	actor, actorType := "admin", "human"
+
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "RACE", Name: "Race", Description: "d", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "Attach", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	in := postgres.CreateIssueLinkInput{
+		Provider: "custom", IssueKey: "RACE-1", VerificationStatus: "unverified", CreatedBy: actor,
+	}
+	for i := 0; i < 40; i++ {
+		created, err := store.CreateIssueLink(ctx, tenantID, tc.Code, in, actor, actorType)
+		if err != nil {
+			t.Fatalf("seed create: %v", err)
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, 3)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			errs <- store.DeleteIssueLink(ctx, tenantID, tc.Code, created.Link.ID, actor, actorType)
+		}()
+		go func() {
+			defer wg.Done()
+			_, err := store.CreateIssueLink(ctx, tenantID, tc.Code, in, actor, actorType)
+			errs <- err
+		}()
+		go func() {
+			defer wg.Done()
+			_, err := store.CreateIssueLink(ctx, tenantID, tc.Code, in, actor, actorType)
+			errs <- err
+		}()
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil && err != postgres.ErrNotFound {
+				t.Fatalf("iteration %d: %v", i, err)
+			}
+		}
+		listed, err := store.ListIssueLinks(ctx, tenantID, tc.Code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, link := range listed {
+			if err := store.DeleteIssueLink(ctx, tenantID, tc.Code, link.ID, actor, actorType); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }
