@@ -244,6 +244,15 @@ func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
 	)); err != nil {
 		t.Fatalf("create createrole admin: %v", err)
 	}
+	dbName, err := databaseName(cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(
+		`GRANT CONNECT ON DATABASE %s TO %s`, pgxQuoteIdent(dbName), pgxQuoteIdent(role),
+	)); err != nil {
+		t.Fatalf("grant connect to createrole admin: %v", err)
+	}
 	t.Cleanup(func() {
 		cleanup, err := pgxpool.New(context.Background(), cfg.AdminDSN)
 		if err != nil {
@@ -262,6 +271,33 @@ func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
 	}
 	u.User = url.UserPassword(role, pass)
 	createroleDSN := u.String()
+
+	limitedPool, err := pgxpool.New(ctx, createroleDSN)
+	if err != nil {
+		t.Fatalf("open createrole admin: %v", err)
+	}
+	defer limitedPool.Close()
+
+	// Direct schema GRANT must fail for a non-owner CREATEROLE admin.
+	_, grantErr := limitedPool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`)
+	if grantErr == nil {
+		t.Fatal("expected limited CREATEROLE admin to lack schema GRANT privilege")
+	}
+	if !isInsufficientPrivilege(grantErr) {
+		t.Fatalf("expected 42501 from limited GRANT, got: %v", grantErr)
+	}
+	if err := grantConnectOrOK(ctx, limitedPool, dbName, "verdict_app"); err != nil {
+		t.Fatalf("grantConnectOrOK fallback: %v", err)
+	}
+	if err := grantSchemaOrOK(ctx, limitedPool, "verdict_app", false); err != nil {
+		t.Fatalf("grantSchemaOrOK fallback: %v", err)
+	}
+	if err := revokeSchemaCreateOrOK(ctx, limitedPool, "verdict_auth"); err != nil {
+		t.Fatalf("revokeSchemaCreateOrOK fallback: %v", err)
+	}
+	if err := grantRoleMembershipOrOK(ctx, limitedPool, "verdict_migrator", "verdict_auth"); err != nil {
+		t.Fatalf("grantRoleMembershipOrOK fallback: %v", err)
+	}
 
 	limited := cfg
 	limited.AdminDSN = createroleDSN

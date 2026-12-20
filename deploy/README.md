@@ -49,7 +49,7 @@ Runtime `VERDICT_APP_DATABASE_URL` must authenticate as `verdict_app` for both `
 ./backup.sh
 ```
 
-`backup.sh` reads `POSTGRES_DB`, `POSTGRES_USER`, `BACKUP_DIR`, `RETENTION_DAYS`, and `COMPOSE_FILE` from `deploy/.env` when present (override path with `ENV_FILE`). The file is parsed as Compose `.env` (including `$$` → `$`); it is not executed as a shell script. Explicit non-empty environment variables win over the file. Dumps land in `./backups/` as `verdict-*.sql.gz` (gitignored).
+`backup.sh` parses only `POSTGRES_DB`, `POSTGRES_USER`, `BACKUP_DIR`, and `RETENTION_DAYS` from `deploy/.env` when present (override path with `ENV_FILE`). The file is parsed as Compose `.env` (including `$$` → `$`); it is not `source`d or executed as a shell script. Explicit non-empty environment variables win over the file. Dumps land in `./backups/` as `verdict-*.sql.gz` (gitignored).
 
 Dumps preserve ownership and ACL (`GRANT`/`REVOKE`) so `verdict_app` / `verdict_migrator` privileges survive restore. `pg_dump` does **not** create roles: before restoring onto an empty cluster, create the login roles (or run first-boot init / `-bootstrap-roles`) so ownership statements can apply.
 

@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Load selected keys from a Compose-style .env without bash `source`.
+# Load one key from a Compose-style .env without bash `source`.
 # Compose files are not shell scripts: `$`, spaces, and `$$` must not be expanded
 # or executed here. Explicit non-empty environment values win over the file.
 load_compose_env_key() {
@@ -48,48 +48,55 @@ load_compose_env_key() {
 	done <"$file"
 }
 
-ENV_FILE="${ENV_FILE:-.env}"
-if [[ -f "$ENV_FILE" ]]; then
-	load_compose_env_key POSTGRES_DB "$ENV_FILE"
-	load_compose_env_key POSTGRES_USER "$ENV_FILE"
-	load_compose_env_key BACKUP_DIR "$ENV_FILE"
-	load_compose_env_key RETENTION_DAYS "$ENV_FILE"
-	load_compose_env_key COMPOSE_FILE "$ENV_FILE"
-fi
+backup_main() {
+	# Parse only the keys backup.sh needs. COMPOSE_FILE stays env/default only.
+	ENV_FILE="${ENV_FILE:-.env}"
+	if [[ -f "$ENV_FILE" ]]; then
+		load_compose_env_key POSTGRES_DB "$ENV_FILE"
+		load_compose_env_key POSTGRES_USER "$ENV_FILE"
+		load_compose_env_key BACKUP_DIR "$ENV_FILE"
+		load_compose_env_key RETENTION_DAYS "$ENV_FILE"
+	fi
 
-COMPOSE_FILE="${COMPOSE_FILE:-compose.prod.yml}"
-BACKUP_DIR="${BACKUP_DIR:-./backups}"
-RETENTION_DAYS="${RETENTION_DAYS:-14}"
-POSTGRES_DB="${POSTGRES_DB:-verdict}"
-POSTGRES_USER="${POSTGRES_USER:-postgres}"
+	COMPOSE_FILE="${COMPOSE_FILE:-compose.prod.yml}"
+	BACKUP_DIR="${BACKUP_DIR:-./backups}"
+	RETENTION_DAYS="${RETENTION_DAYS:-14}"
+	POSTGRES_DB="${POSTGRES_DB:-verdict}"
+	POSTGRES_USER="${POSTGRES_USER:-postgres}"
 
-if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]]; then
-	echo "backup: RETENTION_DAYS must be a non-negative integer" >&2
-	exit 1
-fi
+	if ! [[ "$RETENTION_DAYS" =~ ^[0-9]+$ ]]; then
+		echo "backup: RETENTION_DAYS must be a non-negative integer" >&2
+		exit 1
+	fi
 
-mkdir -p "$BACKUP_DIR"
+	mkdir -p "$BACKUP_DIR"
 
-timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-outfile="${BACKUP_DIR}/verdict-${timestamp}.sql.gz"
-tmpfile="${outfile}.tmp"
+	local timestamp outfile tmpfile
+	timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+	outfile="${BACKUP_DIR}/verdict-${timestamp}.sql.gz"
+	tmpfile="${outfile}.tmp"
 
-cleanup_tmp() {
-	rm -f "$tmpfile"
+	cleanup_tmp() {
+		rm -f "$tmpfile"
+	}
+	trap cleanup_tmp EXIT
+
+	echo "backup: writing ${outfile}"
+	# Preserve ownership and ACL (GRANT/REVOKE) so restores keep verdict_app /
+	# verdict_migrator privileges. Roles themselves are not created by pg_dump —
+	# pre-create them before restore (see deploy/README.md).
+	docker compose -f "$COMPOSE_FILE" exec -T postgres \
+		pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" \
+		| gzip -c >"$tmpfile"
+	mv "$tmpfile" "$outfile"
+	trap - EXIT
+
+	echo "backup: pruning backups older than ${RETENTION_DAYS} day(s) in ${BACKUP_DIR}"
+	find "$BACKUP_DIR" -type f -name 'verdict-*.sql.gz' -mtime "+${RETENTION_DAYS}" -print -delete || true
+
+	echo "backup: done"
 }
-trap cleanup_tmp EXIT
 
-echo "backup: writing ${outfile}"
-# Preserve ownership and ACL (GRANT/REVOKE) so restores keep verdict_app /
-# verdict_migrator privileges. Roles themselves are not created by pg_dump —
-# pre-create them before restore (see deploy/README.md).
-docker compose -f "$COMPOSE_FILE" exec -T postgres \
-	pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" \
-	| gzip -c >"$tmpfile"
-mv "$tmpfile" "$outfile"
-trap - EXIT
-
-echo "backup: pruning backups older than ${RETENTION_DAYS} day(s) in ${BACKUP_DIR}"
-find "$BACKUP_DIR" -type f -name 'verdict-*.sql.gz' -mtime "+${RETENTION_DAYS}" -print -delete || true
-
-echo "backup: done"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+	backup_main "$@"
+fi

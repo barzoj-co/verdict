@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -240,10 +241,17 @@ func requireExtensions(ctx context.Context, dsn string) error {
 	return nil
 }
 
+// privilegeDB is the Exec/QueryRow surface used by privilege helpers.
+// *pgxpool.Pool satisfies it; tests supply fakes.
+type privilegeDB interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // grantConnectOrOK grants CONNECT on the database. If the admin lacks privilege to
 // GRANT but the role already has CONNECT, bootstrap continues.
-func grantConnectOrOK(ctx context.Context, pool *pgxpool.Pool, dbName, role string) error {
-	_, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO %s`, pgxQuoteIdent(dbName), pgxQuoteIdent(role)))
+func grantConnectOrOK(ctx context.Context, db privilegeDB, dbName, role string) error {
+	_, err := db.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO %s`, pgxQuoteIdent(dbName), pgxQuoteIdent(role)))
 	if err == nil {
 		return nil
 	}
@@ -251,7 +259,7 @@ func grantConnectOrOK(ctx context.Context, pool *pgxpool.Pool, dbName, role stri
 		return fmt.Errorf("postgres: grant %s connect: %w", role, err)
 	}
 	var hasConnect bool
-	if qerr := pool.QueryRow(ctx, `
+	if qerr := db.QueryRow(ctx, `
 		SELECT has_database_privilege($1, $2, 'CONNECT')`, role, dbName).Scan(&hasConnect); qerr != nil {
 		return fmt.Errorf("postgres: check %s connect privilege: %w", role, qerr)
 	}
@@ -264,12 +272,12 @@ func grantConnectOrOK(ctx context.Context, pool *pgxpool.Pool, dbName, role stri
 // grantSchemaOrOK grants USAGE (and optionally CREATE) on schema public. If the
 // admin lacks privilege to GRANT but the role already has the needed privileges,
 // bootstrap continues.
-func grantSchemaOrOK(ctx context.Context, pool *pgxpool.Pool, role string, withCreate bool) error {
+func grantSchemaOrOK(ctx context.Context, db privilegeDB, role string, withCreate bool) error {
 	stmt := `GRANT USAGE ON SCHEMA public TO ` + pgxQuoteIdent(role)
 	if withCreate {
 		stmt = `GRANT CREATE, USAGE ON SCHEMA public TO ` + pgxQuoteIdent(role)
 	}
-	_, err := pool.Exec(ctx, stmt)
+	_, err := db.Exec(ctx, stmt)
 	if err == nil {
 		return nil
 	}
@@ -277,11 +285,11 @@ func grantSchemaOrOK(ctx context.Context, pool *pgxpool.Pool, role string, withC
 		return fmt.Errorf("postgres: grant %s schema: %w", role, err)
 	}
 	var hasUsage, hasCreate bool
-	if qerr := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'USAGE')`, role).Scan(&hasUsage); qerr != nil {
+	if qerr := db.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'USAGE')`, role).Scan(&hasUsage); qerr != nil {
 		return fmt.Errorf("postgres: check %s schema USAGE: %w", role, qerr)
 	}
 	if withCreate {
-		if qerr := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); qerr != nil {
+		if qerr := db.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); qerr != nil {
 			return fmt.Errorf("postgres: check %s schema CREATE: %w", role, qerr)
 		}
 	} else {
@@ -295,8 +303,8 @@ func grantSchemaOrOK(ctx context.Context, pool *pgxpool.Pool, role string, withC
 
 // revokeSchemaCreateOrOK revokes CREATE on schema public. If the admin cannot
 // REVOKE but the role already lacks CREATE, bootstrap continues.
-func revokeSchemaCreateOrOK(ctx context.Context, pool *pgxpool.Pool, role string) error {
-	_, err := pool.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM `+pgxQuoteIdent(role))
+func revokeSchemaCreateOrOK(ctx context.Context, db privilegeDB, role string) error {
+	_, err := db.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM `+pgxQuoteIdent(role))
 	if err == nil {
 		return nil
 	}
@@ -304,7 +312,7 @@ func revokeSchemaCreateOrOK(ctx context.Context, pool *pgxpool.Pool, role string
 		return fmt.Errorf("postgres: revoke %s schema CREATE: %w", role, err)
 	}
 	var hasCreate bool
-	if qerr := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); qerr != nil {
+	if qerr := db.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); qerr != nil {
 		return fmt.Errorf("postgres: check %s schema CREATE: %w", role, qerr)
 	}
 	if !hasCreate {
@@ -315,8 +323,8 @@ func revokeSchemaCreateOrOK(ctx context.Context, pool *pgxpool.Pool, role string
 
 // grantRoleMembershipOrOK grants role membership. If the admin cannot GRANT but
 // the member already has the role, bootstrap continues.
-func grantRoleMembershipOrOK(ctx context.Context, pool *pgxpool.Pool, member, role string) error {
-	_, err := pool.Exec(ctx, fmt.Sprintf(`GRANT %s TO %s`, pgxQuoteIdent(role), pgxQuoteIdent(member)))
+func grantRoleMembershipOrOK(ctx context.Context, db privilegeDB, member, role string) error {
+	_, err := db.Exec(ctx, fmt.Sprintf(`GRANT %s TO %s`, pgxQuoteIdent(role), pgxQuoteIdent(member)))
 	if err == nil {
 		return nil
 	}
@@ -324,7 +332,7 @@ func grantRoleMembershipOrOK(ctx context.Context, pool *pgxpool.Pool, member, ro
 		return fmt.Errorf("postgres: grant %s to %s: %w", role, member, err)
 	}
 	var isMember bool
-	if qerr := pool.QueryRow(ctx, `SELECT pg_has_role($1, $2, 'MEMBER')`, member, role).Scan(&isMember); qerr != nil {
+	if qerr := db.QueryRow(ctx, `SELECT pg_has_role($1, $2, 'MEMBER')`, member, role).Scan(&isMember); qerr != nil {
 		return fmt.Errorf("postgres: check %s membership in %s: %w", member, role, qerr)
 	}
 	if isMember {

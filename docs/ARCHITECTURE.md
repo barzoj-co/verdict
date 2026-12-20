@@ -253,7 +253,7 @@ Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant 
 
 - Multi-stage `Dockerfile` (with `.dockerignore` excluding host `node_modules`, `gen/`, dumps, and secrets): Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot` (`ENTRYPOINT ["/verdict"]`; compose `command` is args-only such as `["-bootstrap-roles"]`; `-healthcheck` probes local `/healthz`)
 - `compose.yml` is the local developer stack: `postgres:16-alpine`, `-bootstrap-roles`, and `VERDICT_OPERATOR_KEY` with host-published ports
-- `deploy/` is the generic single-node production template: internal Postgres + Verdict (default image `ghcr.io/<owner>/<repo>:main`), Caddy reverse proxy with `{$API_DOMAIN}`, `.env.example`, `postgres-init.sh` (first-boot roles/`pg_trgm`), `backup.sh` (preserves ownership/ACL; loads Compose `.env`), `smoke.sh`, and `deploy/README.md` (GHCR auth / private package notes)
+- `deploy/` is the generic single-node production template: internal Postgres + Verdict (default image `ghcr.io/<owner>/<repo>:main`), Caddy reverse proxy with `{$API_DOMAIN}`, `.env.example`, `postgres-init.sh` (first-boot roles/`pg_trgm`), `backup.sh` (preserves ownership/ACL; parses needed Compose `.env` keys without sourcing), `smoke.sh`, and `deploy/README.md` (GHCR auth / private package notes)
 - `.github/workflows/release-image.yml` builds and pushes `ghcr.io/<owner>/<repo>` on `main` (`main`, `sha-<short>`), stable `v*` tags (`vX.Y.Z` plus `latest`; prerelease tags with `-` do not move `latest`), and `workflow_dispatch` (always emits a branch/sha tag)
 
 ## CI baseline
