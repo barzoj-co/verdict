@@ -1,0 +1,67 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/barzoj-co/verdict/internal/server"
+	"github.com/barzoj-co/verdict/internal/store/postgres"
+)
+
+func main() {
+	bootstrapRoles := flag.Bool("bootstrap-roles", false, "create verdict_migrator and verdict_app using VERDICT_ADMIN_DATABASE_URL")
+	flag.Parse()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	cfg := postgres.Config{
+		AdminDSN:         os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
+		MigratorDSN:      os.Getenv("VERDICT_MIGRATOR_DATABASE_URL"),
+		AppDSN:           os.Getenv("VERDICT_APP_DATABASE_URL"),
+		AppPassword:      os.Getenv("VERDICT_APP_PASSWORD"),
+		MigratorPassword: os.Getenv("VERDICT_MIGRATOR_PASSWORD"),
+		BootstrapRoles:   *bootstrapRoles,
+	}
+	if cfg.AppDSN == "" || cfg.MigratorDSN == "" {
+		log.Fatal("VERDICT_APP_DATABASE_URL and VERDICT_MIGRATOR_DATABASE_URL are required")
+	}
+	if cfg.BootstrapRoles && cfg.AdminDSN == "" {
+		log.Fatal("VERDICT_ADMIN_DATABASE_URL is required with -bootstrap-roles")
+	}
+
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		log.Fatalf("open store: %v", err)
+	}
+	defer store.Close()
+
+	addr := envOr("VERDICT_HTTP_ADDR", ":8080")
+	mux := server.NewMux(&server.PublicAPI{DB: store}, &server.OperatorAPI{})
+	srv := server.NewServer(addr, mux)
+
+	go func() {
+		log.Printf("verdict listening on %s", addr)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("listen: %v", err)
+		}
+	}()
+
+	<-ctx.Done()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(shutdownCtx)
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}

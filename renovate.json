@@ -1,0 +1,25 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommitsDisabled"
+  ],
+  "labels": ["dependencies"],
+  "rangeStrategy": "pin",
+  "postUpdateOptions": ["gomodTidy"],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "pinDigests": true
+    },
+    {
+      "matchManagers": ["npm"],
+      "matchFileNames": ["api/package.json"],
+      "groupName": "typespec"
+    },
+    {
+      "matchManagers": ["gomod"],
+      "groupName": "go-modules"
+    }
+  ]
+}

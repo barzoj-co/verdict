@@ -1,0 +1,92 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	operatorapi "github.com/barzoj-co/verdict/gen/go/operatorapi"
+	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+)
+
+// DBPinger is satisfied by the Postgres store for readiness checks.
+type DBPinger interface {
+	Ping(ctx context.Context) error
+}
+
+// PublicAPI implements the generated public strict-server interface.
+type PublicAPI struct {
+	DB DBPinger
+}
+
+// OperatorAPI implements the generated operator strict-server interface.
+type OperatorAPI struct{}
+
+// GetHealthz returns process liveness.
+func (a *PublicAPI) GetHealthz(ctx context.Context, _ publicapi.GetHealthzRequestObject) (publicapi.GetHealthzResponseObject, error) {
+	_ = ctx
+	return publicapi.GetHealthz200JSONResponse{Status: publicapi.Ok}, nil
+}
+
+// GetReadyz returns readiness based on database connectivity.
+func (a *PublicAPI) GetReadyz(ctx context.Context, _ publicapi.GetReadyzRequestObject) (publicapi.GetReadyzResponseObject, error) {
+	if a.DB == nil {
+		return publicapi.GetReadyz503JSONResponse{Status: publicapi.NotReady}, nil
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := a.DB.Ping(pingCtx); err != nil {
+		return publicapi.GetReadyz503JSONResponse{Status: publicapi.NotReady}, nil
+	}
+	return publicapi.GetReadyz200JSONResponse{Status: publicapi.Ready}, nil
+}
+
+// GetAdminHealthz returns operator-surface liveness.
+func (a *OperatorAPI) GetAdminHealthz(ctx context.Context, _ operatorapi.GetAdminHealthzRequestObject) (operatorapi.GetAdminHealthzResponseObject, error) {
+	_ = ctx
+	return operatorapi.GetAdminHealthz200JSONResponse{Status: operatorapi.Ok}, nil
+}
+
+// MountPublic registers public strict handlers on mux.
+func MountPublic(mux publicapi.ServeMux, public *PublicAPI) {
+	publicapi.HandlerFromMux(publicapi.NewStrictHandler(public, nil), mux)
+}
+
+// MountOperator registers operator strict handlers on mux.
+func MountOperator(mux operatorapi.ServeMux, operator *OperatorAPI) {
+	operatorapi.HandlerFromMux(operatorapi.NewStrictHandler(operator, nil), mux)
+}
+
+// NewPublicMux mounts public strict handlers on a stdlib ServeMux.
+func NewPublicMux(public *PublicAPI) *http.ServeMux {
+	mux := http.NewServeMux()
+	MountPublic(mux, public)
+	return mux
+}
+
+// NewOperatorMux mounts operator strict handlers on a stdlib ServeMux.
+func NewOperatorMux(operator *OperatorAPI) *http.ServeMux {
+	mux := http.NewServeMux()
+	MountOperator(mux, operator)
+	return mux
+}
+
+// NewMux mounts public and operator strict handlers on a stdlib ServeMux.
+func NewMux(public *PublicAPI, operator *OperatorAPI) http.Handler {
+	mux := http.NewServeMux()
+	MountPublic(mux, public)
+	MountOperator(mux, operator)
+	return mux
+}
+
+// NewServer builds an http.Server with sane timeouts.
+func NewServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
