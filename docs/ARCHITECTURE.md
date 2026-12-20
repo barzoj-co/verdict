@@ -1,10 +1,10 @@
-# Verdict Architecture (T-07)
+# Verdict Architecture (T-08)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, T-05 full-text / trigram / faceted search over live catalog data, T-06 unified test runs with frozen expected-case snapshots and append-only result revisions, and T-07 bulk CI ingest (JUnit XML / Robot Framework `output.xml`) with append-only unmapped results.
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, T-05 full-text / trigram / faceted search over live catalog data, T-06 unified test runs with frozen expected-case snapshots and append-only result revisions, T-07 bulk CI ingest (JUnit XML / Robot Framework `output.xml`) with append-only unmapped results, and T-08 visibility (run not-run list, per-case history, failing/flaky analytics) plus ops baselines (indexes, backup/restore verification).
 
 ## Layout
 
@@ -45,6 +45,7 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - Results: `POST/GET /v1/runs/{runId}/results`, `POST /v1/runs/{runId}/results/batch`
   - CI ingest: `POST /v1/projects/{projectKey}/ingests`, `POST /v1/runs/{runId}/ingests`
   - Unmapped: `GET /v1/runs/{runId}/unmapped-results`
+  - Visibility: `GET /v1/test-cases/{caseRef}/history`, `GET /v1/projects/{projectKey}/failing-tests`, `GET /v1/projects/{projectKey}/flaky-tests`
 - **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
   - `GET /admin/v1/healthz` (unauthenticated)
   - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
@@ -62,7 +63,7 @@ Auth rules:
 - Tenant-wide token list/revoke and audit-log reads require an unrestricted tenant admin (`admin` scope and `project_ids` absent / SQL `NULL`). A project-scoped `admin` token (`project_ids` non-nil, including empty) gets `403` on those APIs.
 - Public `CreateToken` rejects `actor_type=operator` (`400`), empty `project_ids: []` (`400`), and any mint that widens beyond the caller's allowlist when the caller is project-restricted (`403`). `ProjectIDs != nil` means restricted everywhere (consistent with catalog `AllowedProject`).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, search, and run endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Run reads require `agent:ro`, `agent:rw`, or `admin`. Run writes (create/finish/submit results) and CI ingest require `agent:rw`, `admin`, or `ci:ingest` (`ci:ingest` is limited to `source=ci` runs; `agent:ro` → `403`). Listing unmapped results requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Result `reporter` is derived from the token (`ci` for `actor_type=ci`, etc.) and never from the request body.
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, search, and run endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Run reads and visibility (history / failing / flaky) require `agent:ro`, `agent:rw`, or `admin`. Run writes (create/finish/submit results) and CI ingest require `agent:rw`, `admin`, or `ci:ingest` (`ci:ingest` is limited to `source=ci` runs; `agent:ro` → `403`). Listing unmapped results requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Result `reporter` is derived from the token (`ci` for `actor_type=ci`, etc.) and never from the request body.
 
 ## Catalog behavior (T-03)
 
@@ -148,10 +149,22 @@ Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current
 
 ### Completion & reads (`REQ-RUN-007`)
 
-- `PATCH /v1/runs/{runId}` with `status=finished` sets `finished_at`; late results remain accepted, audited, and reflected in summary counts (`expected`, `passed`, `failed`, `skipped`, `blocked`, `error`, `untested`, `unmapped_count`). Summary counts only current results whose case is in the frozen snapshot; `unmapped_count` is the count of current `unmapped_results` rows for the run.
-- `GET /v1/runs/{runId}` returns the run with summary
+- `PATCH /v1/runs/{runId}` with `status=finished` sets `finished_at`; late results remain accepted, audited, and reflected in summary counts (`expected`, `passed`, `failed`, `skipped`, `blocked`, `error`, `untested`/`not_run`, `unmapped_count`, plus `untested_cases`). Summary counts only current results whose case is in the frozen snapshot; `unmapped_count` is the count of current `unmapped_results` rows for the run.
+- `GET /v1/runs/{runId}` returns the run with summary and the not-run list (`untested_cases` / `not_run`) — expected snapshot minus cases with a current result (REQ-VIS-001). Counts sum to the frozen expected set size. List pages omit `untested_cases` (empty array) for pagination cost.
 - `GET /v1/projects/{projectKey}/runs` supports `branch` / `source` / `status` filters and cursor pagination
 - `GET /v1/runs/{runId}/results` returns current revisions by default; `include_superseded=true` returns full history
+
+## Visibility & analytics (T-08)
+
+Informational only — no endpoint returns a CI pass/fail gate decision (REQ-VIS-005).
+
+- `GET /v1/test-cases/{caseRef}/history` — current results for a case across runs, newest first; optional `branch`, `limit` (default 20, max 100). Each entry includes `run_id`, `source`, `branch`, `commit_sha`, `status`, `reporter`, `recorded_at`. Manual and CI share the same shape (REQ-VIS-002). Requires `agent:ro` / `agent:rw` / `admin`.
+- `GET /v1/projects/{projectKey}/failing-tests` — cases whose **latest** current result (optional `branch`) is `failed` or `error` (REQ-VIS-003). A case that failed then passed is omitted; one that passed then failed is listed.
+- `GET /v1/projects/{projectKey}/flaky-tests` — cases with both `passed` and (`failed` or `error`) among their last `window` current results (default 10, max 50); optional `branch` (REQ-VIS-004). Skipped/blocked-only flips are not flaky. Strictly tenant- and project-scoped.
+
+Migration `014_visibility_indexes.sql` adds indexes for case history, current results by run/case, expected-case code order, and project/branch run listing so history/failing/flaky/search/coverage stay fast at dogfooding scale (REQ-OPS-004). E2E `e2e.ops.performance_100k_cases` bulk-loads via `COPY` with default `VERDICT_PERF_CASE_COUNT=1000` for CI; set `VERDICT_PERF_CASE_COUNT=100000` for the full p95 budgets (search < 200 ms, coverage < 300 ms).
+
+Backup/restore (REQ-OPS-005): `deploy/backup.sh` dumps with ownership/ACL preserved; restore steps are in `deploy/README.md`. E2E `e2e.ops.backup_restore` runs `pg_dump` → restore into a fresh database → smoke checks on restored rows.
 
 ## CI ingest & unmapped results (T-07)
 
@@ -248,6 +261,7 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `test_results` — revision rows with `is_current` / `superseded_by` / `reporter` / richer payload fields; statuses include `error` (and legacy `retest` for coverage); `SELECT`/`INSERT` and column `UPDATE` on `is_current`/`superseded_by` only for `verdict_app` (no `DELETE`); migration `011` collapses legacy duplicate rows per `(run, case)` to one current revision before the unique index; coverage reads filter `is_current`
 - `ci_ingests` — append-only ingest attempt log (`format`, `payload_sha256`, matched/unmapped counts)
 - `unmapped_results` — append-only unknown-key revisions (`automation_key`, `raw_name`, `duplicate`, `occurrence_count`, `is_current` / `superseded_by`); migration `012` column `UPDATE` on `is_current`/`superseded_by` only for `verdict_app` (no `DELETE`)
+- Visibility indexes (migration `014`) — `test_results_case_history_idx`, `test_results_run_case_current_idx`, `test_run_expected_cases_run_code_idx`, `test_runs_project_branch_started_idx`
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`; migration `013` `BEFORE UPDATE OR DELETE` immutability trigger (in addition to grant-only protection)
 
 Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`. Run create/finish and result create/supersede write `test_run.create` / `test_run.finish` / `test_result.create` / `test_result.supersede`. CI ingest writes `ci_ingest.create` plus matched/unmapped create/supersede audits; optional finish via ingest also writes `test_run.finish` **only** when the run actually transitions from `running` to `finished` (shared `finishRunTx`; repeated finish / `finish=true` re-ingest is idempotent and does not duplicate the audit row).

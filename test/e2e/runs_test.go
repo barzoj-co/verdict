@@ -259,7 +259,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	t.Run("TC-TMS-33_reporter_from_token_unified_shape", func(t *testing.T) {
 		declareAutomationKey(t, "e2e.run.manual_and_ci_identical_history")
 		manual := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
-			"name": "manual-shape", "source": "manual", "case_ids": []string{caseRoot.ID},
+			"name": "manual-shape", "source": "manual", "case_ids": []string{caseRoot.ID}, "branch": "main",
 		})
 		ciRun := mustCreateRun(t, mux, ciTok.Secret, map[string]any{
 			"name": "ci-shape", "source": "ci", "case_ids": []string{caseRoot.ID}, "branch": "main",
@@ -285,6 +285,44 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 		}
 		if mBody["reporter"] != "agent" || cBody["reporter"] != "ci" {
 			t.Fatalf("reporter mismatch: manual=%v ci=%v", mBody["reporter"], cBody["reporter"])
+		}
+
+		// Per-case history lists manual and CI entries with the same fields (REQ-VIS-002).
+		hist := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+caseRoot.Code+"/history?branch=main&limit=10", roTok.Secret, nil)
+		if hist.Code != http.StatusOK {
+			t.Fatalf("history: %d %s", hist.Code, hist.Body.String())
+		}
+		var histBody struct {
+			Items []struct {
+				RunID      string  `json:"run_id"`
+				Source     string  `json:"source"`
+				Branch     *string `json:"branch"`
+				CommitSHA  *string `json:"commit_sha"`
+				Status     string  `json:"status"`
+				Reporter   string  `json:"reporter"`
+				RecordedAt string  `json:"recorded_at"`
+			} `json:"items"`
+		}
+		mustDecode(t, hist.Body, &histBody)
+		if len(histBody.Items) < 2 {
+			t.Fatalf("want >=2 history items, got %d", len(histBody.Items))
+		}
+		sources := map[string]bool{}
+		reporters := map[string]bool{}
+		for _, it := range histBody.Items {
+			for _, key := range []string{it.RunID, it.Source, it.Status, it.Reporter, it.RecordedAt} {
+				if key == "" {
+					t.Fatalf("history entry missing required field: %+v", it)
+				}
+			}
+			sources[it.Source] = true
+			reporters[it.Reporter] = true
+		}
+		if !sources["manual"] || !sources["ci"] {
+			t.Fatalf("history must include manual and ci: %v", sources)
+		}
+		if !reporters["agent"] || !reporters["ci"] {
+			t.Fatalf("history reporters: %v", reporters)
 		}
 
 		// ci:ingest cannot create manual runs; agent:ro cannot write.

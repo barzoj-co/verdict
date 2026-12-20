@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -129,6 +130,35 @@ func (f *runFakeStore) ListUnmappedResults(_ context.Context, _, _ uuid.UUID, _ 
 	return nil, "", nil
 }
 
+func (f *runFakeStore) GetProjectByID(_ context.Context, _ uuid.UUID, id uuid.UUID, includeDeleted bool) (*postgres.Project, error) {
+	if f.project == nil || f.project.ID != id {
+		return nil, postgres.ErrNotFound
+	}
+	if !includeDeleted && f.project.DeletedAt != nil {
+		return nil, postgres.ErrNotFound
+	}
+	return f.project, nil
+}
+
+func (f *runFakeStore) GetTestCaseByRef(_ context.Context, _ uuid.UUID, _ string, _ bool) (*postgres.TestCase, error) {
+	if f.project == nil {
+		return nil, postgres.ErrNotFound
+	}
+	return &postgres.TestCase{ID: uuid.New(), ProjectID: f.project.ID, Code: "TC-TMS-1", Title: "t"}, nil
+}
+
+func (f *runFakeStore) ListCaseHistory(_ context.Context, _, _ uuid.UUID, _ postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error) {
+	return nil, nil
+}
+
+func (f *runFakeStore) ListFailingTests(_ context.Context, _, _ uuid.UUID, _ postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error) {
+	return nil, nil
+}
+
+func (f *runFakeStore) ListFlakyTests(_ context.Context, _, _ uuid.UUID, _ postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error) {
+	return nil, nil
+}
+
 func TestRunServiceScopesAndReporter(t *testing.T) {
 	ctx := context.Background()
 	projectID := uuid.New()
@@ -231,5 +261,21 @@ func TestRunServiceFinishAndList(t *testing.T) {
 	items, _, err := svc.ListTestRuns(ctx, rw, "TMS", postgres.ListTestRunsParams{})
 	if err != nil || len(items) != 1 {
 		t.Fatalf("list: %v %#v", err, items)
+	}
+}
+
+func TestListCaseHistorySoftDeletedProject(t *testing.T) {
+	ctx := context.Background()
+	projectID := uuid.New()
+	now := time.Now().UTC()
+	store := &runFakeStore{
+		project: &postgres.Project{ID: projectID, Key: "GONE", DeletedAt: &now},
+	}
+	svc := &service.RunService{Store: store}
+	ro := &auth.Principal{TenantID: uuid.New(), Name: "ro", ActorType: auth.ActorAgent, Scopes: []auth.Scope{auth.ScopeAgentRO}}
+
+	_, err := svc.ListCaseHistory(ctx, ro, "TC-GONE-1", postgres.ListCaseHistoryParams{})
+	if !errors.Is(err, service.ErrNotFound) {
+		t.Fatalf("soft-deleted project history: got %v, want ErrNotFound", err)
 	}
 }

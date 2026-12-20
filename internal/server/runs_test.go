@@ -99,6 +99,24 @@ func (f *runHandlerStore) CreateTestRunAndIngestReport(_ context.Context, _ uuid
 func (f *runHandlerStore) ListUnmappedResults(context.Context, uuid.UUID, uuid.UUID, postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {
 	return nil, "", nil
 }
+func (f *runHandlerStore) GetProjectByID(_ context.Context, _ uuid.UUID, id uuid.UUID, _ bool) (*postgres.Project, error) {
+	if f.run == nil || f.run.ProjectID != id {
+		return nil, postgres.ErrNotFound
+	}
+	return &postgres.Project{ID: id, Key: f.run.ProjectKey}, nil
+}
+func (f *runHandlerStore) GetTestCaseByRef(_ context.Context, _ uuid.UUID, ref string, _ bool) (*postgres.TestCase, error) {
+	return &postgres.TestCase{ID: uuid.New(), ProjectID: f.run.ProjectID, Code: ref, Title: "t"}, nil
+}
+func (f *runHandlerStore) ListCaseHistory(context.Context, uuid.UUID, uuid.UUID, postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error) {
+	return nil, nil
+}
+func (f *runHandlerStore) ListFailingTests(context.Context, uuid.UUID, uuid.UUID, postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error) {
+	return nil, nil
+}
+func (f *runHandlerStore) ListFlakyTests(context.Context, uuid.UUID, uuid.UUID, postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error) {
+	return nil, nil
+}
 
 func TestRunHandlersErrorMapping(t *testing.T) {
 	t.Parallel()
@@ -107,7 +125,7 @@ func TestRunHandlersErrorMapping(t *testing.T) {
 	store := &runHandlerStore{run: &postgres.TestRun{
 		ID: runID, ProjectID: projectID, ProjectKey: "TMS", Name: "r", Source: "manual",
 		Status: "running", ScopeKind: "project", StartedAt: time.Now().UTC(),
-		Summary: postgres.TestRunSummary{Expected: 1, Untested: 1},
+		Summary: postgres.TestRunSummary{Expected: 1, Untested: 1, NotRun: 1},
 	}}
 	svc := &service.RunService{Store: store}
 	api := &PublicAPI{Runs: svc}

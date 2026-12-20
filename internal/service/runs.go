@@ -25,6 +25,11 @@ type RunStore interface {
 	IngestReport(ctx context.Context, tenantID uuid.UUID, in postgres.IngestReportInput) (*postgres.IngestReportResult, error)
 	CreateTestRunAndIngestReport(ctx context.Context, tenantID uuid.UUID, runIn postgres.CreateTestRunInput, ingestIn postgres.IngestReportInput, actor, actorType string) (*postgres.TestRun, *postgres.IngestReportResult, error)
 	ListUnmappedResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error)
+	GetProjectByID(ctx context.Context, tenantID, projectID uuid.UUID, includeDeleted bool) (*postgres.Project, error)
+	GetTestCaseByRef(ctx context.Context, tenantID uuid.UUID, ref string, includeDeleted bool) (*postgres.TestCase, error)
+	ListCaseHistory(ctx context.Context, tenantID, caseID uuid.UUID, p postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error)
+	ListFailingTests(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error)
+	ListFlakyTests(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error)
 }
 
 // RunService implements unified test runs and results (REQ-RUN-001..007).
@@ -330,6 +335,58 @@ func (s *RunService) ListTestResults(ctx context.Context, p *auth.Principal, run
 	}
 	items, next, err := s.Store.ListTestResults(ctx, p.TenantID, runID, params)
 	return items, next, mapStoreErr(err)
+}
+
+// ListCaseHistory returns per-case results across runs (REQ-VIS-002).
+func (s *RunService) ListCaseHistory(ctx context.Context, p *auth.Principal, caseRef string, params postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error) {
+	if err := requireRunRead(p); err != nil {
+		return nil, err
+	}
+	tc, err := s.Store.GetTestCaseByRef(ctx, p.TenantID, strings.TrimSpace(caseRef), false)
+	if err != nil {
+		return nil, mapStoreErr(err)
+	}
+	if !p.AllowedProject(tc.ProjectID) {
+		return nil, ErrNotFound
+	}
+	// Children of soft-deleted projects are 404 (same as GetTestCase).
+	if _, err := s.Store.GetProjectByID(ctx, p.TenantID, tc.ProjectID, false); err != nil {
+		return nil, mapStoreErr(err)
+	}
+	items, err := s.Store.ListCaseHistory(ctx, p.TenantID, tc.ID, params)
+	return items, mapStoreErr(err)
+}
+
+// ListFailingTests lists cases whose latest result is failed or error (REQ-VIS-003).
+func (s *RunService) ListFailingTests(ctx context.Context, p *auth.Principal, projectKey string, params postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error) {
+	if err := requireRunRead(p); err != nil {
+		return nil, err
+	}
+	proj, err := s.Store.GetProjectByKey(ctx, p.TenantID, projectKey, false)
+	if err != nil {
+		return nil, mapStoreErr(err)
+	}
+	if !p.AllowedProject(proj.ID) {
+		return nil, ErrNotFound
+	}
+	items, err := s.Store.ListFailingTests(ctx, p.TenantID, proj.ID, params)
+	return items, mapStoreErr(err)
+}
+
+// ListFlakyTests lists cases with both passed and failed/error in a window (REQ-VIS-004).
+func (s *RunService) ListFlakyTests(ctx context.Context, p *auth.Principal, projectKey string, params postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error) {
+	if err := requireRunRead(p); err != nil {
+		return nil, err
+	}
+	proj, err := s.Store.GetProjectByKey(ctx, p.TenantID, projectKey, false)
+	if err != nil {
+		return nil, mapStoreErr(err)
+	}
+	if !p.AllowedProject(proj.ID) {
+		return nil, ErrNotFound
+	}
+	items, err := s.Store.ListFlakyTests(ctx, p.TenantID, proj.ID, params)
+	return items, mapStoreErr(err)
 }
 
 func mapRunStoreErr(err error) error {
