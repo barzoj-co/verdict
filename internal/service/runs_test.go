@@ -102,6 +102,14 @@ func (f *runFakeStore) ListTestResults(_ context.Context, _, _ uuid.UUID, _ post
 	return f.results, "", nil
 }
 
+func (f *runFakeStore) IngestReport(_ context.Context, _ uuid.UUID, _ postgres.IngestReportInput) (*postgres.IngestReportResult, error) {
+	return &postgres.IngestReportResult{}, nil
+}
+
+func (f *runFakeStore) ListUnmappedResults(_ context.Context, _, _ uuid.UUID, _ postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {
+	return nil, "", nil
+}
+
 func TestRunServiceScopesAndReporter(t *testing.T) {
 	ctx := context.Background()
 	projectID := uuid.New()

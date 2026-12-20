@@ -37,8 +37,8 @@ var (
 		"test_cases",
 		"issue_links",
 		"test_runs",
-		"test_results", // UPDATE only for is_current/superseded_by flips (T-06)
-		"unmapped_results",
+		"test_results",    // UPDATE only for is_current/superseded_by flips (T-06)
+		"unmapped_results", // UPDATE only for is_current/superseded_by flips (T-07)
 		"tenants",
 	}
 	appendOnlyTables = []string{
@@ -313,6 +313,7 @@ func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
 	denyUpdate("test_run_expected_cases", `UPDATE test_run_expected_cases SET test_case_code = 'X' WHERE run_id = $1`, fixture.runA)
 	denyUpdate("ci_ingests", `UPDATE ci_ingests SET matched_count = 99 WHERE id = $1`, fixture.ingestA)
 	denyUpdate("test_results_status", `UPDATE test_results SET status = 'passed' WHERE id = $1`, fixture.resultA)
+	denyUpdate("unmapped_results_status", `UPDATE unmapped_results SET status = 'passed' WHERE id = $1`, fixture.unmappedA)
 
 	tx, err := store.Pool().Begin(ctx)
 	if err != nil {
@@ -323,6 +324,9 @@ func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
 	}
 	if _, err := tx.Exec(ctx, `UPDATE test_results SET is_current = false WHERE id = $1`, fixture.resultA); err != nil {
 		t.Fatalf("is_current flip should be allowed: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE unmapped_results SET is_current = false WHERE id = $1`, fixture.unmappedA); err != nil {
+		t.Fatalf("unmapped is_current flip should be allowed: %v", err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -548,8 +552,8 @@ func seedTwinCatalog(t *testing.T, admin *pgxpool.Pool) twinCatalog {
 		f.tenantA, f.resultA, f.runA, f.caseA, f.ingestA)
 	mustExec(t, admin, `
 		INSERT INTO unmapped_results (
-			tenant_id, id, run_id, ingest_id, raw_identifier, status
-		) VALUES ($1, $2, $3, $4, 'UnknownTest', 'failed')`,
+			tenant_id, id, run_id, ingest_id, automation_key, raw_identifier, raw_name, status
+		) VALUES ($1, $2, $3, $4, 'UnknownTest', 'UnknownTest', 'UnknownTest', 'failed')`,
 		f.tenantA, f.unmappedA, f.runA, f.ingestA)
 	mustExec(t, admin, `
 		INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id)

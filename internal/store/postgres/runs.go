@@ -37,32 +37,35 @@ type TestRun struct {
 
 // TestRunSummary holds frozen expected counts vs current results.
 type TestRunSummary struct {
-	Expected int32
-	Passed   int32
-	Failed   int32
-	Skipped  int32
-	Blocked  int32
-	Error    int32
-	Untested int32
+	Expected      int32
+	Passed        int32
+	Failed        int32
+	Skipped       int32
+	Blocked       int32
+	Error         int32
+	Untested      int32
+	UnmappedCount int32
 }
 
 // TestResult is an append-only result revision for a run case.
 type TestResult struct {
-	TenantID     uuid.UUID
-	ID           uuid.UUID
-	RunID        uuid.UUID
-	CaseID       uuid.UUID
-	CaseCode     string
-	Status       string
-	DurationMs   *int64
-	Notes        *string
-	ErrorMessage *string
-	ArtifactURL  *string
-	StepResults  []map[string]any
-	Reporter     string
-	IsCurrent    bool
-	SupersededBy *uuid.UUID
-	CreatedAt    time.Time
+	TenantID        uuid.UUID
+	ID              uuid.UUID
+	RunID           uuid.UUID
+	CaseID          uuid.UUID
+	CaseCode        string
+	Status          string
+	DurationMs      *int64
+	Notes           *string
+	ErrorMessage    *string
+	ArtifactURL     *string
+	StepResults     []map[string]any
+	Reporter        string
+	Duplicate       bool
+	OccurrenceCount int32
+	IsCurrent       bool
+	SupersededBy    *uuid.UUID
+	CreatedAt       time.Time
 }
 
 // CreateTestRunInput is the persistence create payload.
@@ -508,11 +511,13 @@ func (s *Store) SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID
 				INSERT INTO test_results (
 					tenant_id, id, run_id, test_case_id, status, duration_ms,
 					notes, error_message, artifact_url, step_results,
-					reporter, actor, is_current, message, stack_trace
+					reporter, actor, is_current, message, stack_trace,
+					duplicate, occurrence_count
 				) VALUES (
 					$1, $2, $3, $4, $5, $6,
 					$7, $8, $9, $10::jsonb,
-					$11, $12, true, $7, $8
+					$11, $12, true, $7, $8,
+					false, 1
 				)
 				RETURNING created_at, is_current, superseded_by`,
 				tenantID, resultID, runID, caseID, in.Status, in.DurationMs,
@@ -539,21 +544,23 @@ func (s *Store) SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID
 			}
 
 			out = append(out, TestResult{
-				TenantID:     tenantID,
-				ID:           resultID,
-				RunID:        runID,
-				CaseID:       caseID,
-				CaseCode:     caseCode,
-				Status:       in.Status,
-				DurationMs:   in.DurationMs,
-				Notes:        in.Notes,
-				ErrorMessage: in.ErrorMessage,
-				ArtifactURL:  in.ArtifactURL,
-				StepResults:  in.StepResults,
-				Reporter:     in.Reporter,
-				IsCurrent:    isCurrent,
-				SupersededBy: supersededBy,
-				CreatedAt:    createdAt,
+				TenantID:        tenantID,
+				ID:              resultID,
+				RunID:           runID,
+				CaseID:          caseID,
+				CaseCode:        caseCode,
+				Status:          in.Status,
+				DurationMs:      in.DurationMs,
+				Notes:           in.Notes,
+				ErrorMessage:    in.ErrorMessage,
+				ArtifactURL:     in.ArtifactURL,
+				StepResults:     in.StepResults,
+				Reporter:        in.Reporter,
+				Duplicate:       false,
+				OccurrenceCount: 1,
+				IsCurrent:       isCurrent,
+				SupersededBy:    supersededBy,
+				CreatedAt:       createdAt,
 			})
 		}
 		// A later item in the same batch may supersede an earlier revision;
@@ -639,6 +646,7 @@ func (s *Store) ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, 
 		query := `
 			SELECT trs.id, trs.run_id, trs.test_case_id, exp.test_case_code, trs.status, trs.duration_ms,
 			       trs.notes, trs.error_message, trs.artifact_url, trs.step_results, trs.reporter,
+			       trs.duplicate, trs.occurrence_count,
 			       trs.is_current, trs.superseded_by, trs.created_at
 			` + filter + fmt.Sprintf(`
 			ORDER BY trs.created_at DESC, trs.id DESC
@@ -655,6 +663,7 @@ func (s *Store) ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, 
 			if err := rows.Scan(
 				&r.ID, &r.RunID, &r.CaseID, &r.CaseCode, &r.Status, &r.DurationMs,
 				&r.Notes, &r.ErrorMessage, &r.ArtifactURL, &steps, &r.Reporter,
+				&r.Duplicate, &r.OccurrenceCount,
 				&r.IsCurrent, &r.SupersededBy, &r.CreatedAt,
 			); err != nil {
 				return err
@@ -756,6 +765,11 @@ func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out 
 	out.Summary.Untested = expected - tested
 	if out.Summary.Untested < 0 {
 		out.Summary.Untested = 0
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*)::int FROM unmapped_results WHERE run_id = $1 AND is_current`, runID,
+	).Scan(&out.Summary.UnmappedCount); err != nil {
+		return err
 	}
 	return nil
 }

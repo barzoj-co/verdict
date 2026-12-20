@@ -1,10 +1,10 @@
-# Verdict Architecture (T-06)
+# Verdict Architecture (T-07)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, T-05 full-text / trigram / faceted search over live catalog data, and T-06 unified test runs with frozen expected-case snapshots and append-only result revisions.
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, T-05 full-text / trigram / faceted search over live catalog data, T-06 unified test runs with frozen expected-case snapshots and append-only result revisions, and T-07 bulk CI ingest (JUnit XML / Robot Framework `output.xml`) with append-only unmapped results.
 
 ## Layout
 
@@ -15,9 +15,10 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/verdict` | Process entrypoint |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
-| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search + runs) |
+| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search + runs + ingest) |
+| `internal/ingest` | JUnit / Robot Framework XML parsers (no DB imports); XXE rejection and duplicate collapse |
 | `internal/issueprovider` | Optional read-only tracker adapter interface and registry |
-| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link + search + run helpers |
+| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link + search + run + ingest helpers |
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
@@ -40,6 +41,8 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - Search: `GET /v1/search/test-cases`, `GET /v1/search/suites`
   - Runs: `POST/GET /v1/projects/{projectKey}/runs`, `GET/PATCH /v1/runs/{runId}`
   - Results: `POST/GET /v1/runs/{runId}/results`, `POST /v1/runs/{runId}/results/batch`
+  - CI ingest: `POST /v1/projects/{projectKey}/ingests`, `POST /v1/runs/{runId}/ingests`
+  - Unmapped: `GET /v1/runs/{runId}/unmapped-results`
 - **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
   - `GET /admin/v1/healthz` (unauthenticated)
   - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
@@ -53,7 +56,7 @@ Auth rules:
 - Operator routes are absent from the public OpenAPI document by construction.
 - Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, search, and run endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Run reads require `agent:ro`, `agent:rw`, or `admin`. Run writes (create/finish/submit results) require `agent:rw`, `admin`, or `ci:ingest` (`ci:ingest` is limited to `source=ci` runs).
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, search, and run endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Run reads require `agent:ro`, `agent:rw`, or `admin`. Run writes (create/finish/submit results) and CI ingest require `agent:rw`, `admin`, or `ci:ingest` (`ci:ingest` is limited to `source=ci` runs; `agent:ro` → `403`). Listing unmapped results requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Result `reporter` is derived from the token (`ci` for `actor_type=ci`, etc.) and never from the request body.
 
 ## Catalog behavior (T-03)
 
@@ -139,10 +142,37 @@ Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current
 
 ### Completion & reads (`REQ-RUN-007`)
 
-- `PATCH /v1/runs/{runId}` with `status=finished` sets `finished_at`; late results remain accepted, audited, and reflected in summary counts (`expected`, `passed`, `failed`, `skipped`, `blocked`, `error`, `untested`). Summary counts only current results whose case is in the frozen snapshot.
+- `PATCH /v1/runs/{runId}` with `status=finished` sets `finished_at`; late results remain accepted, audited, and reflected in summary counts (`expected`, `passed`, `failed`, `skipped`, `blocked`, `error`, `untested`, `unmapped_count`). Summary counts only current results whose case is in the frozen snapshot; `unmapped_count` is the count of current `unmapped_results` rows for the run.
 - `GET /v1/runs/{runId}` returns the run with summary
 - `GET /v1/projects/{projectKey}/runs` supports `branch` / `source` / `status` filters and cursor pagination
 - `GET /v1/runs/{runId}/results` returns current revisions by default; `include_superseded=true` returns full history
+
+## CI ingest & unmapped results (T-07)
+
+### Endpoints (`REQ-ING-001`..`007`)
+
+- `POST /v1/projects/{projectKey}/ingests` — one-shot: create a `source=ci` **project-scoped** run, then ingest the report. Optional body metadata: `name`, `branch`, `commit_sha`, `release`, `pipeline_url`, `finish`. Query `non_fatal` defaults to **true**.
+- `POST /v1/runs/{runId}/ingests` — append a report to an existing run. Query `non_fatal` defaults to **false**.
+- `GET /v1/runs/{runId}/unmapped-results` — cursor-paginated unmapped entries (`include_superseded` optional)
+
+Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), optional `key_rule` (`classname_name` default | `name`) for JUnit, optional `finish`.
+
+### Mapping
+
+- **JUnit** (`REQ-ING-001`): accepts both `<testsuites><testsuite><testcase>` and root `<testsuite><testcase>` (Playwright, Maestro, Gradle, XCTest, Go/gotestsum, pytest variants). Default `automation_key` is `classname.name` when `classname` is non-empty, else `name` (`key_rule=name` always uses `name`). Status: `<error>` → `error`, `<failure>` → `failed`, `<skipped>` → `skipped`, else `passed`. Duration from `time` (seconds → `duration_ms`); failure/error message+body stored as `error_message`.
+- **Robot** (`REQ-ING-002`): `<robot>` → nested `<suite>` → `<test>` → `<status status="PASS|FAIL|SKIP">`. Long name `Root.Sub.TestName` is the `automation_key`. PASS/FAIL/SKIP → passed/failed/skipped.
+- Matched keys resolve against `test_run_expected_cases.automation_key` for the run (never auto-creates cases). Unknown keys go to `unmapped_results` (`REQ-ING-003`).
+
+### Duplicates, idempotency, non-fatal CI, limits
+
+- Duplicate `automation_key` values within one report collapse to one row: worst status wins (`error` > `failed` > `blocked` > `skipped` > `passed`) with `duplicate=true` and `occurrence_count=N` on both `test_results` and `unmapped_results` (`REQ-ING-004`).
+- Re-ingesting an identical payload into the same run is idempotent on `(run, case)` and `(run, unmapped automation_key)`: unchanged current rows are skipped so current matched/unmapped counts stay stable (`REQ-ING-005`). Each attempt still appends a `ci_ingests` row and `ci_ingest.create` audit.
+- With `non_fatal=true`, malformed XML, XXE/DTD rejection, partially invalid reports (valid entries still stored; skipped entries become `warnings`), and unknown project/run return **200** with structured `errors`/`warnings`. Auth failures remain **401**/**403**. Oversized payloads always return **413** and store nothing (`REQ-ING-006`, `REQ-ING-007`).
+- Max XML string size defaults to **10 MiB**, overridable via `VERDICT_INGEST_MAX_BYTES` / `PublicAPI.IngestMaxBytes` (tests may set a small limit). Payloads containing `<!DOCTYPE` or `<!ENTITY` are rejected without entity expansion.
+
+### Storage
+
+Migration `012` adds `duplicate` / `occurrence_count` on `test_results`, evolves `unmapped_results` to `automation_key` + revision flags (`is_current` / `superseded_by`) with the same column-level `UPDATE` + immutability trigger pattern as `test_results`, and unique-indexes current rows on `(tenant_id, run_id, automation_key)`.
 
 ## Search (T-05)
 
@@ -188,6 +218,7 @@ Lookup/storage errors during authentication return `503`; missing, malformed, un
 | `VERDICT_MODE` | `multi` (default when empty) or `single` |
 | `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single` |
 | `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
+| `VERDICT_INGEST_MAX_BYTES` | Optional max CI report XML size in bytes (default 10485760 / 10 MiB) |
 
 `Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog, issue-link, search, and run queries run inside `WithTenant`.
 
@@ -206,10 +237,11 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `test_runs` — unified runs (`source` manual|ci; `status` running|finished; nullable `suite_id`; `scope_kind` / `scope_filter`; `started_at` / `finished_at`; migration `011`). Migration `011` disables FORCE RLS for backfill, rewrites legacy `open`/`completed`/`cancelled` to `running`/`finished` and leftover `mixed` source to `ci`, then restores FORCE RLS
 - `test_run_expected_cases` — append-only frozen snapshot (`SELECT`/`INSERT` only for `verdict_app`)
 - `test_results` — revision rows with `is_current` / `superseded_by` / `reporter` / richer payload fields; statuses include `error` (and legacy `retest` for coverage); `SELECT`/`INSERT` and column `UPDATE` on `is_current`/`superseded_by` only for `verdict_app` (no `DELETE`); migration `011` collapses legacy duplicate rows per `(run, case)` to one current revision before the unique index; coverage reads filter `is_current`
-- `ci_ingests`, `unmapped_results` — present from T-01 (CI payload ingest not yet exposed as public CRUD)
+- `ci_ingests` — append-only ingest attempt log (`format`, `payload_sha256`, matched/unmapped counts)
+- `unmapped_results` — append-only unknown-key revisions (`automation_key`, `raw_name`, `duplicate`, `occurrence_count`, `is_current` / `superseded_by`); migration `012` column `UPDATE` on `is_current`/`superseded_by` only for `verdict_app` (no `DELETE`)
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
 
-Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`. Run create/finish and result create/supersede write `test_run.create` / `test_run.finish` / `test_result.create` / `test_result.supersede`.
+Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`. Run create/finish and result create/supersede write `test_run.create` / `test_run.finish` / `test_result.create` / `test_result.supersede`. CI ingest writes `ci_ingest.create` plus matched/unmapped create/supersede audits; optional finish via ingest also writes `test_run.finish`.
 
 ### Enforcement
 

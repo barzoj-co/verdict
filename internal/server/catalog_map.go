@@ -22,13 +22,14 @@ func mapTestRun(r postgres.TestRun) publicapi.VerdictCommonTestRun {
 		PipelineUrl: r.PipelineURL,
 		FinishedAt:  r.FinishedAt,
 		Summary: publicapi.VerdictCommonTestRunSummary{
-			Expected: r.Summary.Expected,
-			Passed:   r.Summary.Passed,
-			Failed:   r.Summary.Failed,
-			Skipped:  r.Summary.Skipped,
-			Blocked:  r.Summary.Blocked,
-			Error:    r.Summary.Error,
-			Untested: r.Summary.Untested,
+			Expected:      r.Summary.Expected,
+			Passed:        r.Summary.Passed,
+			Failed:        r.Summary.Failed,
+			Skipped:       r.Summary.Skipped,
+			Blocked:       r.Summary.Blocked,
+			Error:         r.Summary.Error,
+			Untested:      r.Summary.Untested,
+			UnmappedCount: r.Summary.UnmappedCount,
 		},
 	}
 	if r.SuiteID != nil {
@@ -61,19 +62,25 @@ func mapTestRun(r postgres.TestRun) publicapi.VerdictCommonTestRun {
 }
 
 func mapTestResult(r postgres.TestResult) publicapi.VerdictCommonTestResult {
+	occ := r.OccurrenceCount
+	if occ < 1 {
+		occ = 1
+	}
 	out := publicapi.VerdictCommonTestResult{
-		Id:           r.ID,
-		RunId:        r.RunID,
-		CaseId:       r.CaseID,
-		CaseCode:     r.CaseCode,
-		Status:       publicapi.VerdictCommonTestResultStatus(r.Status),
-		DurationMs:   r.DurationMs,
-		Notes:        r.Notes,
-		ErrorMessage: r.ErrorMessage,
-		ArtifactUrl:  r.ArtifactURL,
-		Reporter:     publicapi.VerdictCommonTestResultReporter(r.Reporter),
-		IsCurrent:    r.IsCurrent,
-		CreatedAt:    r.CreatedAt,
+		Id:              r.ID,
+		RunId:           r.RunID,
+		CaseId:          r.CaseID,
+		CaseCode:        r.CaseCode,
+		Status:          publicapi.VerdictCommonTestResultStatus(r.Status),
+		DurationMs:      r.DurationMs,
+		Notes:           r.Notes,
+		ErrorMessage:    r.ErrorMessage,
+		ArtifactUrl:     r.ArtifactURL,
+		Reporter:        publicapi.VerdictCommonTestResultReporter(r.Reporter),
+		Duplicate:       r.Duplicate,
+		OccurrenceCount: occ,
+		IsCurrent:       r.IsCurrent,
+		CreatedAt:       r.CreatedAt,
 	}
 	if r.SupersededBy != nil {
 		id := *r.SupersededBy

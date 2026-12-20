@@ -15,4 +15,6 @@ var (
 	ErrPrecondition = errors.New("precondition failed")
 	// ErrNotFound indicates a missing entity within the caller's visibility (404).
 	ErrNotFound = errors.New("not found")
+	// ErrPayloadTooLarge indicates an ingest payload above the configured limit (413).
+	ErrPayloadTooLarge = errors.New("payload too large")
 )

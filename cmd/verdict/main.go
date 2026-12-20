@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/barzoj-co/verdict/internal/ingest"
 	"github.com/barzoj-co/verdict/internal/server"
 	"github.com/barzoj-co/verdict/internal/service"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
@@ -77,7 +80,10 @@ func main() {
 	issueLinkSvc := &service.IssueLinkService{Store: store}
 	searchSvc := &service.SearchService{Store: store}
 	runSvc := &service.RunService{Store: store}
-	public := &server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc, Runs: runSvc}
+	public := &server.PublicAPI{
+		DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc, Runs: runSvc,
+		IngestMaxBytes: ingestMaxBytesFromEnv(),
+	}
 	operator := &server.OperatorAPI{Auth: authSvc}
 
 	addr := envOr("VERDICT_HTTP_ADDR", ":8080")
@@ -132,4 +138,17 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func ingestMaxBytesFromEnv() int64 {
+	raw := strings.TrimSpace(os.Getenv("VERDICT_INGEST_MAX_BYTES"))
+	if raw == "" {
+		return ingest.DefaultMaxBytes
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		log.Printf("invalid VERDICT_INGEST_MAX_BYTES %q; using default %d", raw, ingest.DefaultMaxBytes)
+		return ingest.DefaultMaxBytes
+	}
+	return n
 }

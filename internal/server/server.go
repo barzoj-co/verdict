@@ -24,6 +24,8 @@ type PublicAPI struct {
 	IssueLinks *service.IssueLinkService
 	Search     *service.SearchService
 	Runs       *service.RunService
+	// IngestMaxBytes caps CI report XML payload size (default 10 MiB when <= 0).
+	IngestMaxBytes int64
 }
 
 // OperatorAPI implements the generated operator strict-server interface.
