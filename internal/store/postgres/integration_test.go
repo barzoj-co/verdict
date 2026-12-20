@@ -462,6 +462,37 @@ func TestMigrateDomainSchemaBackfillsLegacyRows(t *testing.T) {
 	if actor != "operator:legacy" {
 		t.Fatalf("actor backfill: got %q", actor)
 	}
+
+	rlsTables := []string{
+		"tenants",
+		"api_tokens",
+		"projects",
+		"test_suites",
+		"test_cases",
+		"test_case_revisions",
+		"issue_links",
+		"test_runs",
+		"test_run_expected_cases",
+		"ci_ingests",
+		"test_results",
+		"unmapped_results",
+		"audit_log",
+	}
+	for _, table := range rlsTables {
+		var rowSecurity, forceRowSecurity bool
+		if err := adminPool.QueryRow(ctx, `
+			SELECT c.relrowsecurity, c.relforcerowsecurity
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema()
+			  AND c.relname = $1`, table).Scan(&rowSecurity, &forceRowSecurity); err != nil {
+			t.Fatalf("pg_class RLS flags for %s: %v", table, err)
+		}
+		if !rowSecurity || !forceRowSecurity {
+			t.Fatalf("%s: relrowsecurity=%v relforcerowsecurity=%v, want both true",
+				table, rowSecurity, forceRowSecurity)
+		}
+	}
 }
 
 func TestOpenWithAdminExtensionsOnly(t *testing.T) {

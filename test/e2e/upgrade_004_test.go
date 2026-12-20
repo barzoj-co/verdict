@@ -125,6 +125,23 @@ func TestDomainSchemaBackfillFromT00(t *testing.T) {
 		t.Fatalf("row preservation after 004: tenants=%d audit_log=%d", tenantCount, auditCount)
 	}
 
+	rlsTables := append([]string{"tenants"}, tenantOwnedTables...)
+	for _, table := range rlsTables {
+		var rowSecurity, forceRowSecurity bool
+		if err := upgradeAdmin.QueryRow(ctx, `
+			SELECT c.relrowsecurity, c.relforcerowsecurity
+			FROM pg_class c
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema()
+			  AND c.relname = $1`, table).Scan(&rowSecurity, &forceRowSecurity); err != nil {
+			t.Fatalf("pg_class RLS flags for %s: %v", table, err)
+		}
+		if !rowSecurity || !forceRowSecurity {
+			t.Fatalf("%s: relrowsecurity=%v relforcerowsecurity=%v, want both true",
+				table, rowSecurity, forceRowSecurity)
+		}
+	}
+
 	var migratorBypass bool
 	if err := upgradeAdmin.QueryRow(ctx, `
 		SELECT rolbypassrls FROM pg_roles WHERE rolname = 'verdict_migrator'`).Scan(&migratorBypass); err != nil {
