@@ -2,10 +2,10 @@ package apiencode
 
 import (
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
+	"github.com/barzoj-co/verdict/internal/service"
 )
 
-func MapIssueLink(l postgres.IssueLink) publicapi.VerdictCommonIssueLink {
+func MapIssueLink(l service.IssueLink) publicapi.VerdictCommonIssueLink {
 	return publicapi.VerdictCommonIssueLink{
 		Id:                 l.ID,
 		TestCaseId:         l.TestCaseID,
@@ -20,7 +20,7 @@ func MapIssueLink(l postgres.IssueLink) publicapi.VerdictCommonIssueLink {
 	}
 }
 
-func MapIssueCoverage(c postgres.IssueCoverage) publicapi.VerdictCommonIssueCoverage {
+func MapIssueCoverage(c service.IssueCoverage) publicapi.VerdictCommonIssueCoverage {
 	out := publicapi.VerdictCommonIssueCoverage{
 		IssueKey: c.IssueKey,
 		AcId:     c.ACID,

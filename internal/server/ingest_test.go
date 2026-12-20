@@ -59,8 +59,12 @@ func TestIngestHandlersErrorMapping(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := resp.(publicapi.IngestProjectReport413JSONResponse); !ok {
+		got, ok := resp.(publicapi.IngestProjectReport413JSONResponse)
+		if !ok {
 			t.Fatalf("got %T", resp)
+		}
+		if got.Detail == nil || *got.Detail != "max 32 bytes" {
+			t.Fatalf("detail %#v want %q", got.Detail, "max 32 bytes")
 		}
 	})
 

@@ -168,7 +168,7 @@ func (s *RunService) IngestRunReport(ctx context.Context, p *auth.Principal, run
 }
 
 // ListUnmappedResults lists unmapped CI entries for a run.
-func (s *RunService) ListUnmappedResults(ctx context.Context, p *auth.Principal, runID uuid.UUID, params postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {
+func (s *RunService) ListUnmappedResults(ctx context.Context, p *auth.Principal, runID uuid.UUID, params ListUnmappedResultsParams) ([]UnmappedResult, string, error) {
 	if err := requireRunRead(p); err != nil {
 		return nil, "", err
 	}
@@ -277,7 +277,7 @@ func parseWarnings(parsed *ingest.ParseResult) []IngestIssue {
 	return out
 }
 
-func (s *RunService) applyIngest(ctx context.Context, p *auth.Principal, run *postgres.TestRun, parsed *ingest.ParseResult, in IngestReportInput) (*IngestReportOutcome, error) {
+func (s *RunService) applyIngest(ctx context.Context, p *auth.Principal, run *TestRun, parsed *ingest.ParseResult, in IngestReportInput) (*IngestReportOutcome, error) {
 	out := &IngestReportOutcome{
 		ProjectKey: run.ProjectKey,
 		Format:     strings.ToLower(strings.TrimSpace(in.Format)),

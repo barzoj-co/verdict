@@ -15,14 +15,14 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/verdict` | Process entrypoint |
 | `cmd/junitconv` | Converts `go test -json` → JUnit XML for CI ingest (`key_rule=name`) |
 | `internal/junitconv` | JUnit conversion + `automation_key` mapping for CI ingest |
-| `internal/server` | HTTP wiring over generated `strict-server` handlers + MCP mount |
+| `internal/server` | HTTP wiring over generated `strict-server` handlers + MCP mount; centralized `MapError` → RFC 9457 `ProblemDetails` |
 | `internal/transport/mcp` | Streamable HTTP MCP tools (official Go SDK); decode → `internal/service` → encode |
-| `internal/apiencode` | Shared REST/MCP response mapping from store rows to public API shapes |
+| `internal/apiencode` | Shared REST/MCP response mapping from `internal/service` domain types to public API shapes |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
-| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search + runs + ingest) |
+| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search + runs + ingest); re-exports store row/query types for transport |
 | `internal/ingest` | JUnit / Robot Framework XML parsers (no DB imports); XXE rejection and duplicate collapse |
 | `internal/issueprovider` | Optional read-only tracker adapter interface and registry |
-| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link + search + run + ingest helpers |
+| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context; auth + catalog (projects/suites/cases) + issue-link + search + run + ingest helpers; shared `insertAudit` |
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
@@ -61,7 +61,7 @@ Handlers are generated `strict-server` adapters on stdlib `net/http`. Public, op
 
 ### Errors & pagination
 
-- 4xx/5xx responses use RFC 7807-inspired `ProblemDetails`. Validation and domain client errors populate `detail` with a short actionable message derived from known service sentinels (`invalid`, `conflict`, …). Raw SQL, driver, and stack internals are never returned. Unmapped strict-handler errors (`return nil, err`) and request bind/decode failures are handled by custom `RequestErrorHandlerFunc` / `ResponseErrorHandlerFunc` on both public and operator mounts: the real error is logged server-side (`slog`) and the client receives a generic `application/problem+json` `ProblemDetails` (`400` or `500`) — never `err.Error()`.
+- 4xx/5xx responses use RFC 7807-inspired `ProblemDetails`. HTTP handlers map service/domain errors through a single `MapError` helper (status, title, sanitized `detail`); validation and client errors populate `detail` from known service sentinels (`invalid`, `conflict`, `payload too large`, …) including ingest size limits (`max <N> bytes`). Raw SQL, driver, and stack internals are never returned. Unmapped strict-handler errors (`return nil, err`) and request bind/decode failures are handled by custom `RequestErrorHandlerFunc` / `ResponseErrorHandlerFunc` on both public and operator mounts: the real error is logged server-side (`slog`) and the client receives a generic `application/problem+json` `ProblemDetails` (`400` or `500`) — never `err.Error()`. HTTP/MCP transport and `internal/apiencode` do not import `internal/store/postgres` (`archtest`); wiring in `cmd/verdict` may.
 - Cursor-paginated list endpoints (`GET` test-cases, audit-log, search cases/suites, runs, results, unmapped-results) share store helper `ResolveUUIDCursor` / search cursor decode. A non-empty `cursor` that is malformed, undecodable, or references an ID not visible under the caller's tenant RLS returns **`400 Bad Request`** with `detail` (never silently rewinds to page 1). Empty/omitted `cursor` starts at page 1.
 
 Auth rules:

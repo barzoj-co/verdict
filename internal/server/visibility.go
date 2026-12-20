@@ -2,13 +2,11 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
 // ListTestCaseHistory returns per-case results across runs (REQ-VIS-002).
@@ -20,7 +18,7 @@ func (a *PublicAPI) ListTestCaseHistory(ctx context.Context, request publicapi.L
 	if a.Runs == nil {
 		return publicapi.ListTestCaseHistory403JSONResponse(problem("Forbidden", 403)), nil
 	}
-	params := postgres.ListCaseHistoryParams{}
+	params := service.ListCaseHistoryParams{}
 	if request.Params.Branch != nil {
 		params.Branch = *request.Params.Branch
 	}
@@ -28,16 +26,18 @@ func (a *PublicAPI) ListTestCaseHistory(ctx context.Context, request publicapi.L
 		params.Limit = int(*request.Params.Limit)
 	}
 	items, err := a.Runs.ListCaseHistory(ctx, p, request.CaseRef, params)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.ListTestCaseHistory401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListTestCaseHistory403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.ListTestCaseHistory404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.ListTestCaseHistory401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.ListTestCaseHistory403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.ListTestCaseHistory404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonCaseHistoryEntry, 0, len(items))
@@ -56,7 +56,7 @@ func (a *PublicAPI) ListFailingTests(ctx context.Context, request publicapi.List
 	if a.Runs == nil {
 		return publicapi.ListFailingTests403JSONResponse(problem("Forbidden", 403)), nil
 	}
-	params := postgres.ListFailingTestsParams{}
+	params := service.ListFailingTestsParams{}
 	if request.Params.Branch != nil {
 		params.Branch = *request.Params.Branch
 	}
@@ -64,16 +64,18 @@ func (a *PublicAPI) ListFailingTests(ctx context.Context, request publicapi.List
 		params.Limit = int(*request.Params.Limit)
 	}
 	items, err := a.Runs.ListFailingTests(ctx, p, request.ProjectKey, params)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.ListFailingTests401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListFailingTests403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.ListFailingTests404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.ListFailingTests401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.ListFailingTests403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.ListFailingTests404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonFailingTestCase, 0, len(items))
@@ -92,7 +94,7 @@ func (a *PublicAPI) ListFlakyTests(ctx context.Context, request publicapi.ListFl
 	if a.Runs == nil {
 		return publicapi.ListFlakyTests403JSONResponse(problem("Forbidden", 403)), nil
 	}
-	params := postgres.ListFlakyTestsParams{}
+	params := service.ListFlakyTestsParams{}
 	if request.Params.Branch != nil {
 		params.Branch = *request.Params.Branch
 	}
@@ -103,16 +105,18 @@ func (a *PublicAPI) ListFlakyTests(ctx context.Context, request publicapi.ListFl
 		params.Limit = int(*request.Params.Limit)
 	}
 	items, err := a.Runs.ListFlakyTests(ctx, p, request.ProjectKey, params)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.ListFlakyTests401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListFlakyTests403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.ListFlakyTests404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.ListFlakyTests401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.ListFlakyTests403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.ListFlakyTests404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonFlakyTestCase, 0, len(items))

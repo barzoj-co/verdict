@@ -2,14 +2,12 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/ingest"
 	"github.com/barzoj-co/verdict/internal/service"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
 func (a *PublicAPI) ingestMaxBytes() int64 {
@@ -120,7 +118,7 @@ func (a *PublicAPI) ListUnmappedResults(ctx context.Context, request publicapi.L
 	if a.Runs == nil {
 		return publicapi.ListUnmappedResults403JSONResponse(problem("Forbidden", 403)), nil
 	}
-	params := postgres.ListUnmappedResultsParams{}
+	params := service.ListUnmappedResultsParams{}
 	if request.Params.Limit != nil {
 		params.Limit = int(*request.Params.Limit)
 	}
@@ -131,19 +129,20 @@ func (a *PublicAPI) ListUnmappedResults(ctx context.Context, request publicapi.L
 		params.IncludeSuperseded = *request.Params.IncludeSuperseded
 	}
 	items, next, err := a.Runs.ListUnmappedResults(ctx, p, request.RunId, params)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.ListUnmappedResults401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListUnmappedResults403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.ListUnmappedResults400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.ListUnmappedResults404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.ListUnmappedResults401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.ListUnmappedResults403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.ListUnmappedResults400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.ListUnmappedResults404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonUnmappedResult, 0, len(items))
@@ -158,44 +157,42 @@ func (a *PublicAPI) ListUnmappedResults(ctx context.Context, request publicapi.L
 }
 
 func mapProjectIngestResponse(out *service.IngestReportOutcome, err error) (publicapi.IngestProjectReportResponseObject, error) {
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.IngestProjectReport401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.IngestProjectReport403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrPayloadTooLarge) {
-		return publicapi.IngestProjectReport413JSONResponse(problemDetail("Payload Too Large", 413, err)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.IngestProjectReport400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.IngestProjectReport404JSONResponse(problem("Not Found", 404)), nil
-	}
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.IngestProjectReport401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.IngestProjectReport403JSONResponse(m.Public()), nil
+			case 413:
+				return publicapi.IngestProjectReport413JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.IngestProjectReport400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.IngestProjectReport404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.IngestProjectReport200JSONResponse(mapIngestOutcome(out)), nil
 }
 
 func mapRunIngestResponse(out *service.IngestReportOutcome, err error) (publicapi.IngestRunReportResponseObject, error) {
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.IngestRunReport401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.IngestRunReport403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrPayloadTooLarge) {
-		return publicapi.IngestRunReport413JSONResponse(problemDetail("Payload Too Large", 413, err)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.IngestRunReport400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.IngestRunReport404JSONResponse(problem("Not Found", 404)), nil
-	}
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.IngestRunReport401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.IngestRunReport403JSONResponse(m.Public()), nil
+			case 413:
+				return publicapi.IngestRunReport413JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.IngestRunReport400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.IngestRunReport404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.IngestRunReport200JSONResponse(mapIngestOutcome(out)), nil
