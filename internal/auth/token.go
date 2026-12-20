@@ -38,9 +38,12 @@ func LooksLikeAPIToken(s string) bool {
 }
 
 // ValidateOperatorKey rejects empty or vrd_-prefixed operator keys.
+// Leading/trailing whitespace is trimmed before validation so a padded
+// " vrd_..." value cannot bypass the prefix check.
 // Callers (e.g. process startup) should fatal on a non-nil error so a
 // misconfigured VERDICT_OPERATOR_KEY cannot leave both surfaces unusable.
 func ValidateOperatorKey(key string) error {
+	key = strings.TrimSpace(key)
 	if key == "" {
 		return fmt.Errorf("auth: operator key is required")
 	}

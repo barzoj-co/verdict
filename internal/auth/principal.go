@@ -51,7 +51,9 @@ func (p *Principal) HasScope(want Scope) bool {
 	return HasScope(p.Scopes, want)
 }
 
-// CanAdminTenant is true when the principal may manage tokens/audit.
+// CanAdminTenant is true when the principal has the admin scope (non-operator).
+// Project-scoped admins still return true; tenant-wide token list/revoke and
+// audit-log reads use CanAdminTenantWide instead.
 func (p *Principal) CanAdminTenant() bool {
 	return p != nil && !p.Operator && CanAdminTenant(p.Scopes)
 }

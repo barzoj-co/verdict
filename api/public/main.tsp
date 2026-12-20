@@ -44,6 +44,13 @@ op getReadyz(): {
   @body body: HealthStatus;
 };
 
+@doc("Actor types accepted when minting a public API token. Excludes operator (operator credentials are not mintable on the public surface).")
+union PublicActorType {
+  human: "human",
+  agent: "agent",
+  ci: "ci",
+}
+
 @doc("Request body for creating an API token (admin scope).")
 model CreateTokenRequest {
   @doc("Human-readable token name.")
@@ -51,14 +58,14 @@ model CreateTokenRequest {
   @maxLength(128)
   name: string;
 
-  @doc("Actor classification for callers of this token.")
-  actor_type: ActorType;
+  @doc("Actor classification for callers of this token. Public mint rejects operator; ApiToken and audit responses still use the full ActorType union.")
+  actor_type: PublicActorType;
 
   @doc("Non-empty subset of allowed scopes.")
   @minItems(1)
   scopes: TokenScope[];
 
-  @doc("Optional project restriction; omit or null for unrestricted.")
+  @doc("Optional project restriction; omit or null for unrestricted. Empty array is rejected (400). Project-restricted callers may only mint a non-empty subset of their allowlist (403 otherwise).")
   project_ids?: uuid[];
 
   @doc("Optional expiry timestamp.")
@@ -78,7 +85,7 @@ model CreateTokenResponse {
 @post
 @operationId("createToken")
 @summary("Create API token")
-@doc("Create a scoped API token. Requires admin scope. Secret is returned once.")
+@doc("Create a scoped API token. Requires admin scope. Secret is returned once. Rejects actor_type=operator (400), empty project_ids: [] (400), and any mint that widens beyond the caller's project allowlist when the caller is project-restricted (403).")
 op createToken(@body body: CreateTokenRequest): {
   @statusCode statusCode: 201;
   @body body: CreateTokenResponse;
@@ -97,7 +104,7 @@ op createToken(@body body: CreateTokenRequest): {
 @get
 @operationId("listTokens")
 @summary("List API tokens")
-@doc("List tokens for the caller's tenant. Never returns secret or token_hash. Requires admin scope.")
+@doc("List tokens for the caller's tenant. Never returns secret or token_hash. Requires a tenant-wide admin (admin scope and project_ids absent/NULL); project-scoped admin tokens receive 403.")
 op listTokens(
   @query
   @doc("When true, include revoked tokens.")
@@ -119,7 +126,7 @@ op listTokens(
 @delete
 @operationId("revokeToken")
 @summary("Revoke API token")
-@doc("Soft-revoke a token (sets revoked_at). Never physically deletes. Returns 404 if the token is not in the caller's tenant.")
+@doc("Soft-revoke a token (sets revoked_at). Never physically deletes. Returns 404 if the token is not in the caller's tenant. Requires a tenant-wide admin (admin scope and project_ids absent/NULL); project-scoped admin tokens receive 403.")
 op revokeToken(
   @path
   @doc("Token identifier.")
@@ -141,7 +148,7 @@ op revokeToken(
 @get
 @operationId("listAuditLog")
 @summary("List audit log")
-@doc("Read-only paginated audit entries for the caller's tenant. Requires admin scope. No write/delete routes.")
+@doc("Read-only paginated audit entries for the caller's tenant. Requires a tenant-wide admin (admin scope and project_ids absent/NULL); project-scoped admin tokens receive 403. No write/delete routes.")
 op listAuditLog(
   ...CursorPageParams,
 

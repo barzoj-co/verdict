@@ -47,8 +47,9 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 	if now == nil {
 		now = time.Now
 	}
-	// Never treat a vrd_-shaped configured key as a valid operator secret.
-	opKey := cfg.OperatorKey
+	// Trim before prefix check/storage so whitespace-padded " vrd_..." cannot
+	// slip past LooksLikeAPIToken and authenticate as an operator secret.
+	opKey := strings.TrimSpace(cfg.OperatorKey)
 	if LooksLikeAPIToken(opKey) {
 		opKey = ""
 	}
