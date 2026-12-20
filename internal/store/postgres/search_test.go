@@ -119,6 +119,100 @@ func TestSearchStoreCasesAndSuites(t *testing.T) {
 	}
 }
 
+func TestSearchStoreBodyViaFTSNotILIKE(t *testing.T) {
+	// Body fields match via weighted search_tsv FTS only (no body-wide ILIKE).
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "body-"+uuid.NewString()[:8], "BodyFTS", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	actor, actorType := "admin", "human"
+
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "BD", Name: "Body", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepsOnly, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID,
+		Title:     "Unrelated title",
+		Priority:  "medium",
+		Status:    "active",
+		Steps:     []postgres.TestStep{{Action: "mention signup buried in steps only", Expected: "ok"}},
+		CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descOnly, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID:   proj.ID,
+		Title:       "Another unrelated",
+		Description: "preflight checklist zebraquill token",
+		Priority:    "medium",
+		Status:      "active",
+		CreatedBy:   actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	midBody, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID:     proj.ID,
+		Title:         "no title hit",
+		Preconditions: "xxpartialtokenyy buried mid-word only",
+		Priority:      "medium",
+		Status:        "active",
+		CreatedBy:     actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hits, _, err := store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "signup", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !searchContainsID(hits, stepsOnly.ID) {
+		t.Fatalf("FTS should still match whole word in steps: %#v", hitTitles(hits))
+	}
+
+	hits, _, err = store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "zebraquill", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !searchContainsID(hits, descOnly.ID) {
+		t.Fatalf("FTS should match description token: %#v", hitTitles(hits))
+	}
+
+	// Mid-word body substring is no longer an ILIKE arm; FTS 'simple' tokens
+	// do not split "xxpartialtokenyy", so this must miss.
+	hits, _, err = store.SearchTestCases(ctx, tenantID, postgres.SearchTestCasesParams{
+		Q: "partialtoken", Limit: 20,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searchContainsID(hits, midBody.ID) {
+		t.Fatalf("body mid-word substring must not match without ILIKE: %#v", hitTitles(hits))
+	}
+}
+
 func TestSearchStoreFuzzyTypoTolerance(t *testing.T) {
 	cfg := integrationConfig(t)
 	ctx := context.Background()
