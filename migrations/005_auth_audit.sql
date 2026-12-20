@@ -133,11 +133,14 @@ AS $$
   LIMIT 1;
 $$;
 
-ALTER FUNCTION lookup_api_token_by_hash(TEXT) OWNER TO verdict_auth;
+-- REVOKE/GRANT must run while verdict_migrator still owns the function.
+-- After OWNER TO a NOINHERIT helper, migrator only WARNINGs on privilege
+-- changes ("no privileges could be revoked/granted") and PUBLIC EXECUTE remains.
 REVOKE ALL ON FUNCTION lookup_api_token_by_hash(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lookup_api_token_by_hash(TEXT) TO verdict_app;
--- Ownership assigned; CREATE on schema is no longer required for the helper.
-REVOKE CREATE ON SCHEMA public FROM verdict_auth;
+ALTER FUNCTION lookup_api_token_by_hash(TEXT) OWNER TO verdict_auth;
+-- CREATE on public for helpers is revoked by admin EnsureHelperRoles after
+-- 005 is recorded (migrator cannot revoke admin-granted schema privileges).
 
 -- last_used_at is updated inside WithTenant once tenant_id is known (no cross-tenant UPDATE helper).
 
@@ -273,9 +276,9 @@ BEGIN
 END;
 $$;
 
-ALTER FUNCTION operator_create_tenant(TEXT, TEXT, TEXT, TEXT) OWNER TO verdict_operator;
 REVOKE ALL ON FUNCTION operator_create_tenant(TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION operator_create_tenant(TEXT, TEXT, TEXT, TEXT) TO verdict_app;
+ALTER FUNCTION operator_create_tenant(TEXT, TEXT, TEXT, TEXT) OWNER TO verdict_operator;
 
 CREATE OR REPLACE FUNCTION operator_list_tenants(p_include_deleted BOOLEAN DEFAULT false)
 RETURNS TABLE (
@@ -297,9 +300,9 @@ AS $$
   ORDER BY t.created_at ASC, t.id ASC;
 $$;
 
-ALTER FUNCTION operator_list_tenants(BOOLEAN) OWNER TO verdict_operator;
 REVOKE ALL ON FUNCTION operator_list_tenants(BOOLEAN) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION operator_list_tenants(BOOLEAN) TO verdict_app;
+ALTER FUNCTION operator_list_tenants(BOOLEAN) OWNER TO verdict_operator;
 
 CREATE OR REPLACE FUNCTION operator_get_tenant(p_tenant_id UUID)
 RETURNS TABLE (
@@ -321,10 +324,9 @@ AS $$
   LIMIT 1;
 $$;
 
-ALTER FUNCTION operator_get_tenant(UUID) OWNER TO verdict_operator;
 REVOKE ALL ON FUNCTION operator_get_tenant(UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION operator_get_tenant(UUID) TO verdict_app;
-REVOKE CREATE ON SCHEMA public FROM verdict_operator;
+ALTER FUNCTION operator_get_tenant(UUID) OWNER TO verdict_operator;
 
 -- verdict_app must remain non-superuser / no BYPASSRLS with zero cross-tenant table SELECT.
 -- Cross-tenant auth/operator access is only via the EXECUTE grants above.

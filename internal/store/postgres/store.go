@@ -84,7 +84,17 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		if err := requireExtensions(ctx, cfg.MigratorDSN); err != nil {
 			return err
 		}
-		return Migrate(ctx, cfg.MigratorDSN)
+		if err := Migrate(ctx, cfg.MigratorDSN); err != nil {
+			return err
+		}
+		// Re-run helper grants after migrate so post-005 path revokes CREATE on
+		// public (migrator cannot revoke admin-granted schema privileges).
+		if cfg.AdminDSN != "" {
+			if err := EnsureHelperRoles(ctx, cfg.AdminDSN); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}

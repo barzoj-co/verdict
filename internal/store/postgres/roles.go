@@ -124,10 +124,24 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
 			}
 		}
 	}
-	// CREATE is required only so migrations can ALTER FUNCTION ... OWNER TO these roles;
-	// migration 005 revokes CREATE again after ownership transfer.
-	if _, err := pool.Exec(ctx, `GRANT USAGE, CREATE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
-		return fmt.Errorf("postgres: grant helper schema privileges: %w", err)
+	// USAGE is always required. CREATE is needed only for ALTER FUNCTION ... OWNER TO
+	// during migration 005; that migration revokes CREATE after ownership transfer.
+	// Do not re-grant CREATE on every boot once 005 has applied.
+	needCreate, err := helperRolesNeedSchemaCreate(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if needCreate {
+		if _, err := pool.Exec(ctx, `GRANT USAGE, CREATE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
+			return fmt.Errorf("postgres: grant helper schema privileges: %w", err)
+		}
+	} else {
+		if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
+			return fmt.Errorf("postgres: grant helper schema usage: %w", err)
+		}
+		if _, err := pool.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM verdict_auth, verdict_operator`); err != nil {
+			return fmt.Errorf("postgres: revoke helper schema create: %w", err)
+		}
 	}
 	// Membership only — migrator is NOINHERIT so table privileges do not leak via INHERIT.
 	if _, err := pool.Exec(ctx, `GRANT verdict_auth TO verdict_migrator`); err != nil {
@@ -137,6 +151,31 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("postgres: grant verdict_operator to migrator: %w", err)
 	}
 	return nil
+}
+
+// helperRolesNeedSchemaCreate is true until 005_auth_audit.sql has transferred
+// SECURITY DEFINER ownership (which requires the new owner to have CREATE on public).
+func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+	var hasTable bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM information_schema.tables
+			WHERE table_schema = 'public' AND table_name = 'schema_migrations'
+		)`).Scan(&hasTable); err != nil {
+		return false, fmt.Errorf("postgres: check schema_migrations for helper CREATE: %w", err)
+	}
+	if !hasTable {
+		return true, nil
+	}
+	var applied bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM schema_migrations WHERE version = '005_auth_audit.sql'
+		)`).Scan(&applied); err != nil {
+		return false, fmt.Errorf("postgres: check migration 005 for helper CREATE: %w", err)
+	}
+	return !applied, nil
 }
 
 // EnsureHelperRoles creates NOLOGIN verdict_auth / verdict_operator via AdminDSN.
