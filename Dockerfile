@@ -33,4 +33,7 @@ WORKDIR /
 COPY --from=build /out/verdict /verdict
 USER nonroot:nonroot
 EXPOSE 8080
+# -healthcheck probes the local HTTP /healthz endpoint (no shell/curl in distroless).
+HEALTHCHECK --interval=10s --timeout=5s --start-period=20s --retries=3 \
+	CMD ["/verdict", "-healthcheck"]
 ENTRYPOINT ["/verdict"]

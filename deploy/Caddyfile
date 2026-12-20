@@ -1,0 +1,23 @@
+# Public reverse proxy for Verdict.
+# Set API_DOMAIN to the hostname clients use (e.g. api.example.com).
+# Caddy issues and renews certificates automatically for non-local hostnames.
+
+{$API_DOMAIN} {
+	encode gzip
+
+	# Reject oversized request bodies (catalog payloads, ingest, etc.).
+	request_body {
+		max_size 10MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-Server
+	}
+
+	reverse_proxy verdict:8080
+}

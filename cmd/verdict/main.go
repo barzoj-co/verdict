@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,7 +19,16 @@ import (
 
 func main() {
 	bootstrapRoles := flag.Bool("bootstrap-roles", false, "create verdict_migrator/verdict_app and install required extensions (pg_trgm) using VERDICT_ADMIN_DATABASE_URL")
+	healthcheck := flag.Bool("healthcheck", false, "probe local /healthz and exit 0 on success (container healthchecks)")
 	flag.Parse()
+
+	if *healthcheck {
+		if err := runHealthcheck(); err != nil {
+			fmt.Fprintf(os.Stderr, "healthcheck: %v\n", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -84,6 +95,33 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+}
+
+func runHealthcheck() error {
+	url := healthcheckURL(envOr("VERDICT_HTTP_ADDR", ":8080"))
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url) //nolint:gosec // local loopback probe only
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func healthcheckURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://localhost:8080/healthz"
+	}
+	if host == "" {
+		host = "localhost"
+	} else if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/healthz"
 }
 
 func envOr(key, fallback string) string {
