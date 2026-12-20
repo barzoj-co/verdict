@@ -20,6 +20,7 @@ type runFakeStore struct {
 	createIn  *postgres.CreateTestRunInput
 	submitIn  []postgres.SubmitTestResultInput
 	createErr error
+	ingestErr error
 	submitErr error
 	getErr    error
 }
@@ -103,7 +104,25 @@ func (f *runFakeStore) ListTestResults(_ context.Context, _, _ uuid.UUID, _ post
 }
 
 func (f *runFakeStore) IngestReport(_ context.Context, _ uuid.UUID, _ postgres.IngestReportInput) (*postgres.IngestReportResult, error) {
+	if f.ingestErr != nil {
+		return nil, f.ingestErr
+	}
 	return &postgres.IngestReportResult{}, nil
+}
+
+func (f *runFakeStore) CreateTestRunAndIngestReport(_ context.Context, _ uuid.UUID, runIn postgres.CreateTestRunInput, _ postgres.IngestReportInput, _, _ string) (*postgres.TestRun, *postgres.IngestReportResult, error) {
+	f.createIn = &runIn
+	if f.createErr != nil {
+		return nil, nil, f.createErr
+	}
+	if f.ingestErr != nil {
+		return nil, nil, f.ingestErr
+	}
+	out := *f.run
+	out.ScopeKind = runIn.ScopeKind
+	out.Source = runIn.Source
+	out.Name = runIn.Name
+	return &out, &postgres.IngestReportResult{RunID: out.ID}, nil
 }
 
 func (f *runFakeStore) ListUnmappedResults(_ context.Context, _, _ uuid.UUID, _ postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {

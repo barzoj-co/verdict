@@ -133,36 +133,53 @@ var validResultStatuses = map[string]struct{}{
 func (s *Store) CreateTestRun(ctx context.Context, tenantID uuid.UUID, in CreateTestRunInput, actor, actorType string) (*TestRun, error) {
 	var out TestRun
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockLiveProject(ctx, tx, in.ProjectID); err != nil {
-			return err
-		}
-		var liveKey string
-		if err := tx.QueryRow(ctx, `SELECT key FROM projects WHERE id = $1 AND deleted_at IS NULL`, in.ProjectID).Scan(&liveKey); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		_ = liveKey
-
-		cases, err := resolveRunScopeCases(ctx, tx, in)
+		run, err := createTestRunTx(ctx, tx, tenantID, in, actor, actorType)
 		if err != nil {
 			return err
 		}
+		out = *run
+		return nil
+	})
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRef) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fmt.Errorf("postgres: create test run: %w", err)
+	}
+	return &out, nil
+}
 
-		filterJSON, err := json.Marshal(in.ScopeFilter)
-		if err != nil {
-			return err
+func createTestRunTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in CreateTestRunInput, actor, actorType string) (*TestRun, error) {
+	if err := lockLiveProject(ctx, tx, in.ProjectID); err != nil {
+		return nil, err
+	}
+	var liveKey string
+	if err := tx.QueryRow(ctx, `SELECT key FROM projects WHERE id = $1 AND deleted_at IS NULL`, in.ProjectID).Scan(&liveKey); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
 		}
-		if in.ScopeFilter == nil {
-			filterJSON = []byte(`{}`)
-		}
+		return nil, err
+	}
+	_ = liveKey
 
-		var suiteID any
-		if in.SuiteID != nil {
-			suiteID = *in.SuiteID
-		}
-		row := tx.QueryRow(ctx, `
+	cases, err := resolveRunScopeCases(ctx, tx, in)
+	if err != nil {
+		return nil, err
+	}
+
+	filterJSON, err := json.Marshal(in.ScopeFilter)
+	if err != nil {
+		return nil, err
+	}
+	if in.ScopeFilter == nil {
+		filterJSON = []byte(`{}`)
+	}
+
+	var suiteID any
+	if in.SuiteID != nil {
+		suiteID = *in.SuiteID
+	}
+	row := tx.QueryRow(ctx, `
 			INSERT INTO test_runs (
 				tenant_id, project_id, suite_id, name, source, status,
 				git_branch, git_sha, release, ci_url, scope_kind, scope_filter,
@@ -173,43 +190,39 @@ func (s *Store) CreateTestRun(ctx context.Context, tenantID uuid.UUID, in Create
 				now(), $12
 			)
 			RETURNING id, started_at`,
-			tenantID, in.ProjectID, suiteID, in.Name, in.Source,
-			in.Branch, in.CommitSHA, in.Release, in.PipelineURL,
-			in.ScopeKind, string(filterJSON), actor,
-		)
-		var runID uuid.UUID
-		var startedAt time.Time
-		if err := row.Scan(&runID, &startedAt); err != nil {
-			return err
-		}
+		tenantID, in.ProjectID, suiteID, in.Name, in.Source,
+		in.Branch, in.CommitSHA, in.Release, in.PipelineURL,
+		in.ScopeKind, string(filterJSON), actor,
+	)
+	var runID uuid.UUID
+	var startedAt time.Time
+	if err := row.Scan(&runID, &startedAt); err != nil {
+		return nil, err
+	}
 
-		for _, c := range cases {
-			if _, err := tx.Exec(ctx, `
+	for _, c := range cases {
+		if _, err := tx.Exec(ctx, `
 				INSERT INTO test_run_expected_cases (
 					tenant_id, run_id, test_case_id, test_case_code, test_case_revision, automation_key
 				) VALUES ($1, $2, $3, $4, $5, $6)`,
-				tenantID, runID, c.id, c.code, c.revision, c.automationKey,
-			); err != nil {
-				return err
-			}
+			tenantID, runID, c.id, c.code, c.revision, c.automationKey,
+		); err != nil {
+			return nil, err
 		}
+	}
 
-		if err := insertAudit(ctx, tx, tenantID, actor, actorType, "test_run.create", "test_run", runID.String(), map[string]any{
-			"project_id": in.ProjectID.String(),
-			"scope_kind": in.ScopeKind,
-			"expected":   len(cases),
-			"source":     in.Source,
-		}); err != nil {
-			return err
-		}
-
-		return loadTestRun(ctx, tx, tenantID, runID, &out)
-	})
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRef) {
+	if err := insertAudit(ctx, tx, tenantID, actor, actorType, "test_run.create", "test_run", runID.String(), map[string]any{
+		"project_id": in.ProjectID.String(),
+		"scope_kind": in.ScopeKind,
+		"expected":   len(cases),
+		"source":     in.Source,
+	}); err != nil {
 		return nil, err
 	}
-	if err != nil {
-		return nil, fmt.Errorf("postgres: create test run: %w", err)
+
+	var out TestRun
+	if err := loadTestRun(ctx, tx, tenantID, runID, &out); err != nil {
+		return nil, err
 	}
 	return &out, nil
 }

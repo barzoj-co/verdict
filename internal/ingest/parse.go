@@ -338,13 +338,11 @@ func secondsToMs(raw string) (int64, bool) {
 }
 
 func charsetReader(charset string, input io.Reader) (io.Reader, error) {
-	switch strings.ToLower(strings.TrimSpace(charset)) {
-	case "", "utf-8", "utf8", "us-ascii":
-		return input, nil
-	default:
-		// Refuse unknown charsets rather than downloading external converters.
-		return nil, fmt.Errorf("unsupported charset %q", charset)
-	}
+	// Ingest XML arrives as a JSON string, so the decoder already holds UTF-8
+	// bytes regardless of any encoding= declaration in the XML prologue.
+	// Accept declared charsets as a passthrough rather than rejecting them.
+	_ = charset
+	return input, nil
 }
 
 // --- JUnit XML shapes (testsuites or root testsuite) ---
