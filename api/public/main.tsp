@@ -911,7 +911,7 @@ op getIssueCoverage(
   branch?: string,
 
   @query
-  @doc("When set (1..50), include up to last_n prior statuses newest-first per case.")
+  @doc("When set (1..50), include up to last_n most recent statuses newest-first per case.")
   @minValue(1)
   @maxValue(50)
   last_n?: int32,

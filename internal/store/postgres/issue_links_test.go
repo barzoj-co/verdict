@@ -116,6 +116,19 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 		t.Fatalf("coverage not-run: %#v err=%v", cov, err)
 	}
 
+	ac3 := "AC3"
+	if _, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac3, VerificationStatus: "unverified", CreatedBy: actor,
+	}, actor, actorType); err != nil {
+		t.Fatal(err)
+	}
+	multi, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
+		IssueKey: "BCKND-426", Provider: "jira",
+	})
+	if err != nil || len(multi.Cases) != 1 || multi.Summary.TotalCases != 1 || multi.Cases[0].ACID != nil {
+		t.Fatalf("multi-ac coverage: %#v err=%v", multi, err)
+	}
+
 	restricted, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
 		IssueKey: "BCKND-426", Provider: "jira", Restrict: true, AllowedIDs: []uuid.UUID{uuid.New()},
 	})

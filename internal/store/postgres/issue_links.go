@@ -73,6 +73,7 @@ type IssueCoverageSummary struct {
 	Failed     int
 	Blocked    int
 	Skipped    int
+	Retest     int
 	NotRun     int
 }
 
@@ -215,6 +216,9 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 			VerificationStatus: status,
 			CreatedBy:          in.CreatedBy,
 		}
+		if _, err := tx.Exec(ctx, `SAVEPOINT issue_link_insert`); err != nil {
+			return err
+		}
 		err = tx.QueryRow(ctx, `
 			INSERT INTO issue_links (
 				tenant_id, id, test_case_id, provider, external_key, ac_id, external_url,
@@ -225,7 +229,11 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 		).Scan(&out.CreatedAt)
 		if err != nil {
 			if isUniqueViolation(err) {
-				// Concurrent insert of the same active key — return existing.
+				// Unique violation aborts the statement; roll back to the savepoint
+				// so the follow-up SELECT can read the concurrent winner.
+				if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT issue_link_insert`); rbErr != nil {
+					return rbErr
+				}
 				err = tx.QueryRow(ctx, `
 					SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.ac_id,
 					       il.external_url, il.verification_status, il.created_at, il.created_by
@@ -355,8 +363,16 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 			return err
 		}
 
+		seen := make(map[uuid.UUID]int, len(linkedCases))
 		for i := range linkedCases {
-			c := &linkedCases[i].c
+			c := linkedCases[i].c
+			if idx, ok := seen[c.TestCaseID]; ok {
+				// Same case linked under multiple ac_id values: keep one coverage row.
+				if !sameOptionalString(out.Cases[idx].ACID, c.ACID) {
+					out.Cases[idx].ACID = nil
+				}
+				continue
+			}
 			statuses, err := loadCaseResultStatuses(ctx, tx, c.TestCaseID, p.Branch, p.LastN)
 			if err != nil {
 				return err
@@ -369,7 +385,8 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 					c.LastNStatuses = statuses
 				}
 			}
-			out.Cases = append(out.Cases, *c)
+			seen[c.TestCaseID] = len(out.Cases)
+			out.Cases = append(out.Cases, c)
 			out.Summary.TotalCases++
 			switch c.LatestStatus {
 			case "passed":
@@ -380,6 +397,10 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 				out.Summary.Blocked++
 			case "skipped":
 				out.Summary.Skipped++
+			case "retest":
+				out.Summary.Retest++
+			case "not-run":
+				out.Summary.NotRun++
 			default:
 				out.Summary.NotRun++
 			}
@@ -407,7 +428,7 @@ func loadCaseResultStatuses(ctx context.Context, tx pgx.Tx, caseID uuid.UUID, br
 			WHERE trs.test_case_id = $1
 			  AND tr.deleted_at IS NULL
 			  AND tr.git_branch IN ('main', 'master')
-			ORDER BY trs.created_at DESC
+			ORDER BY trs.created_at DESC, trs.id DESC
 			LIMIT $2`, caseID, limit)
 	} else {
 		rows, err = tx.Query(ctx, `
@@ -417,7 +438,7 @@ func loadCaseResultStatuses(ctx context.Context, tx pgx.Tx, caseID uuid.UUID, br
 			WHERE trs.test_case_id = $1
 			  AND tr.deleted_at IS NULL
 			  AND tr.git_branch = $2
-			ORDER BY trs.created_at DESC
+			ORDER BY trs.created_at DESC, trs.id DESC
 			LIMIT $3`, caseID, branch, limit)
 	}
 	if err != nil {
@@ -469,6 +490,16 @@ func scanIssueLinks(rows pgx.Rows, tenantID uuid.UUID, out *[]IssueLink) error {
 
 func errorsIsNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound)
+}
+
+func sameOptionalString(a, b *string) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
 }
 
 // CountIssueLinksIncludingDeleted is a test helper surface for soft-unlink retention.

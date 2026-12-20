@@ -414,6 +414,9 @@ model IssueCoverageSummary {
   @doc("Cases whose latest status is skipped.")
   skipped: int32;
 
+  @doc("Cases whose latest status is retest.")
+  retest: int32;
+
   @doc("Cases with no matching result on the requested branch.")
   not_run: int32;
 }
@@ -441,7 +444,7 @@ model IssueCoverageCase {
   @doc("Latest status on the requested branch, or not-run.")
   latest_status: CoverageResultStatus;
 
-  @doc("Up to last_n prior statuses newest-first when last_n was requested.")
+  @doc("Up to last_n most recent statuses newest-first when last_n was requested (includes latest_status).")
   last_n_statuses?: CoverageResultStatus[];
 }
 

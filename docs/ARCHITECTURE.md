@@ -92,7 +92,7 @@ Bare `issue_key` resolution within the caller's visible scope:
 - multiple providers → `409` with sorted `candidate_providers`
 - no active links → `200` with empty `cases` and zeroed summary counts
 
-Per linked case, `latest_status` is taken from `test_results` joined to non-deleted `test_runs` on the requested branch (default: `main` or `master`), or `"not-run"` when absent. Optional `last_n_statuses` are newest-first. Summary counts: `total_cases`, `passed`, `failed`, `blocked`, `skipped`, `not_run`.
+Per linked case, `latest_status` is taken from `test_results` joined to non-deleted `test_runs` on the requested branch (default: `main` or `master`), or `"not-run"` when absent. A case linked to the same issue under multiple `ac_id` values appears once. Optional `last_n_statuses` are the most recent N results newest-first, including the latest. Summary counts: `total_cases`, `passed`, `failed`, `blocked`, `skipped`, `retest`, `not_run`.
 
 ### Provider adapters (`REQ-ISS-004`, `REQ-ISS-005`)
 

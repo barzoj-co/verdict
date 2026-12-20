@@ -126,7 +126,7 @@ func TestIssueLinkHTTPHandlers(t *testing.T) {
 			Provider: "jira", IssueKey: "BCKND-426", LatestStatus: "passed",
 			LastNStatuses: []string{"passed", "failed"},
 		}},
-		Summary: postgres.IssueCoverageSummary{TotalCases: 1, Passed: 1},
+		Summary: postgres.IssueCoverageSummary{TotalCases: 1, Passed: 1, Retest: 0},
 	}
 	rec = doJSON(t, mux, http.MethodGet, "/v1/issues/coverage?provider=jira&issue_key=BCKND-426&last_n=2&branch=main", secret, nil)
 	if rec.Code != http.StatusOK {
