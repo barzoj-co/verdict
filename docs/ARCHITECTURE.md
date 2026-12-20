@@ -24,8 +24,8 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `internal/issueprovider` | Optional read-only tracker adapter interface and registry |
 | `internal/store/postgres` | PostgreSQL driver, migrations, tenant context; auth + catalog (projects/suites/cases) + issue-link + search + run + ingest helpers; shared `insertAudit` |
 | `migrations/` | Embedded forward-only SQL migrations |
-| `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
-| `internal/archtest` | Import boundary enforcement for DB drivers |
+| `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) plus OpenAPI/generated-stub fidelity checks for public and operator |
+| `internal/archtest` | Import boundary enforcement: DB drivers confined to `internal/store/postgres`; HTTP/MCP transport, `apiencode`, and `auth` must not import the postgres store |
 | `test/e2e` | Real Postgres + live HTTP/MCP E2E harness |
 | `docs/` | Engineering standards and this architecture note |
 
@@ -230,7 +230,7 @@ Query params for cases (all combinable): optional `q`, `project` (key or UUID), 
 
 1. `tsp compile` for `api/public` and `api/operator` with `@typespec/openapi3` (`openapi-versions: ["3.0.0"]`, `warn-as-error: true`, `operation-id-strategy: explicit-only`, `omit-unreachable-types: true`).
 2. `go tool oapi-codegen` with `models`, `client`, `std-http-server`, `strict-server`, `resolve-type-name-collisions: true`.
-3. Zero OpenAPI post-processing or stripping scripts. `internal/apigen` asserts bidirectional OpenAPI ↔ mux coverage for both specs.
+3. Zero OpenAPI post-processing or stripping scripts. `internal/apigen` asserts bidirectional OpenAPI ↔ mux coverage for both specs, OpenAPI 3.0 shape (BearerAuth, ProblemDetails, key paths, no operator leak into public), and that generated `StrictServerInterface` methods match every `operationId`.
 
 ## Storage (PostgreSQL 16)
 
@@ -303,7 +303,7 @@ Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in th
 
 Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant isolation policies for `verdict_app`. Helper-role policies exist only to back the SECURITY DEFINER functions above. Runtime grants remain: mutable tables `SELECT/INSERT/UPDATE` (with column-level `UPDATE` where noted); append-only tables `SELECT/INSERT`; zero `DELETE` / `TRUNCATE` for `verdict_app`. Database triggers additionally reject `UPDATE`/`DELETE` on `audit_log`, `test_case_revisions`, and forbidden `api_tokens` mutations even if a role somehow holds broader privileges.
 
-`internal/archtest` confines `pgx` / `database/sql` to `internal/store/postgres` (and `test/`).
+`internal/archtest` confines `pgx` / `database/sql` to `internal/store/postgres` (and `test/`), and forbids `internal/server`, `internal/transport`, `internal/apiencode`, and `internal/auth` from importing `internal/store/postgres` or those drivers in production sources.
 
 ## Packaging
 
@@ -314,7 +314,7 @@ Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant 
 
 ## CI baseline
 
-GitHub Actions workflows pin third-party actions to full 40-character commit SHAs, declare least-privilege `permissions`, and run generate-drift checks, `go vet`, race tests with coverage gate (≥ 70%), golangci-lint, govulncheck, gosec, CodeQL (`go` + `actions`), dependency review, Postgres 16 E2E, `scripts/no-leak.sh`, and GHCR image publish on release triggers.
+GitHub Actions workflows pin third-party actions to full 40-character commit SHAs, declare least-privilege `permissions`, and run generate-drift checks, `gofmt -l` on tracked Go sources, `go vet`, race tests with coverage gate (≥ 70%), golangci-lint, govulncheck, gosec, CodeQL (`go` + `actions`), dependency review, Postgres 16 E2E, `scripts/no-leak.sh`, and GHCR image publish on release triggers. Local `make check` also runs `fmtcheck`.
 
 ### Dogfooding E2E JUnit ingest
 
