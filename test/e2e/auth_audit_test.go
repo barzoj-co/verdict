@@ -135,7 +135,14 @@ func TestScopedTokensRevokeAuditIsolation(t *testing.T) {
 		"name": "proj", "actor_type": "human", "scopes": []string{"admin"},
 		"project_ids": []string{projectID.String()},
 	})
-	_ = projTok
+
+	// Project-scoped admin must not list/revoke tokens or read audit (tenant-wide APIs).
+	for _, path := range []string{"/v1/tokens", "/v1/audit-log"} {
+		rec := mustJSON(t, mux, http.MethodGet, path, projTok.Secret, nil)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("project-scoped admin GET %s: got %d want 403", path, rec.Code)
+		}
+	}
 
 	list := mustJSON(t, mux, http.MethodGet, "/v1/tokens", adminA.Secret, nil)
 	if list.Code != http.StatusOK {
@@ -155,6 +162,12 @@ func TestScopedTokensRevokeAuditIsolation(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("non-admin audit: got %d", rec.Code)
 		}
+	}
+
+	// Project-scoped admin cannot revoke even within-tenant tokens.
+	projRevoke := mustJSON(t, mux, http.MethodDelete, "/v1/tokens/"+ciTok.ID, projTok.Secret, nil)
+	if projRevoke.Code != http.StatusForbidden {
+		t.Fatalf("project-scoped admin revoke: got %d want 403", projRevoke.Code)
 	}
 
 	// Revoke CI token; next request is immediately 401; row preserved.
@@ -268,11 +281,47 @@ func TestScopedTokensRevokeAuditIsolation(t *testing.T) {
 		t.Fatalf("empty project_ids: got %d %s", empty.Code, empty.Body.String())
 	}
 
+	spoofOp := mustJSON(t, mux, http.MethodPost, "/v1/tokens", adminA.Secret, map[string]any{
+		"name": "spoof", "actor_type": "operator", "scopes": []string{"admin"},
+	})
+	if spoofOp.Code != http.StatusBadRequest {
+		t.Fatalf("actor_type=operator: got %d %s", spoofOp.Code, spoofOp.Body.String())
+	}
+
 	wide := mustJSON(t, mux, http.MethodPost, "/v1/tokens", projTok.Secret, map[string]any{
 		"name": "escape", "actor_type": "human", "scopes": []string{"admin"},
 	})
 	if wide.Code != http.StatusForbidden {
 		t.Fatalf("restricted admin mint unrestricted: got %d %s", wide.Code, wide.Body.String())
+	}
+
+	otherProj := mustJSON(t, mux, http.MethodPost, "/v1/tokens", projTok.Secret, map[string]any{
+		"name": "other-proj", "actor_type": "human", "scopes": []string{"admin"},
+		"project_ids": []string{uuid.New().String()},
+	})
+	if otherProj.Code != http.StatusForbidden {
+		t.Fatalf("restricted admin mint outside allowlist: got %d %s", otherProj.Code, otherProj.Body.String())
+	}
+
+	subset := mustJSON(t, mux, http.MethodPost, "/v1/tokens", projTok.Secret, map[string]any{
+		"name": "subset", "actor_type": "ci", "scopes": []string{"ci:ingest"},
+		"project_ids": []string{projectID.String()},
+	})
+	if subset.Code != http.StatusCreated {
+		t.Fatalf("restricted admin mint subset: got %d %s", subset.Code, subset.Body.String())
+	}
+
+	// NewMux with zero Options fails closed on authenticated surfaces.
+	openMux := server.NewMux(&server.PublicAPI{DB: store, Auth: authSvc}, &server.OperatorAPI{Auth: authSvc})
+	for _, path := range []string{"/v1/tokens", "/admin/v1/tenants"} {
+		rec := httptest.NewRecorder()
+		openMux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("NewMux empty Options %s: got %d want 401", path, rec.Code)
+		}
+	}
+	if err := auth.ValidateOperatorKey("vrd_should-not-be-operator"); err == nil {
+		t.Fatal("ValidateOperatorKey must reject vrd_ prefix")
 	}
 
 	badSlug := mustJSON(t, mux, http.MethodPost, "/admin/v1/tenants", e2eOperatorKey, map[string]any{

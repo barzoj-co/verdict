@@ -55,3 +55,15 @@ func (p *Principal) HasScope(want Scope) bool {
 func (p *Principal) CanAdminTenant() bool {
 	return p != nil && !p.Operator && CanAdminTenant(p.Scopes)
 }
+
+// ProjectRestricted is true when the token carries a project_ids allowlist.
+// Nil ProjectIDs means unrestricted; non-nil (including empty) means restricted.
+func (p *Principal) ProjectRestricted() bool {
+	return p != nil && p.ProjectIDs != nil
+}
+
+// CanAdminTenantWide is true for an unrestricted tenant admin
+// (admin scope and ProjectIDs == nil). Project-scoped admin tokens fail closed.
+func (p *Principal) CanAdminTenantWide() bool {
+	return p.CanAdminTenant() && !p.ProjectRestricted()
+}

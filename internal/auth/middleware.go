@@ -40,12 +40,19 @@ type MiddlewareConfig struct {
 // Middleware authenticates public (/v1/*) and operator (/admin/*) routes.
 // Health probes stay unauthenticated. Public vrd_ tokens are rejected on
 // operator routes and the operator key is rejected on public routes.
+// OperatorKey must not use the vrd_ prefix (see ValidateOperatorKey); a
+// vrd_-prefixed configured key authenticates neither surface.
 func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
-	opKey := []byte(cfg.OperatorKey)
+	// Never treat a vrd_-shaped configured key as a valid operator secret.
+	opKey := cfg.OperatorKey
+	if LooksLikeAPIToken(opKey) {
+		opKey = ""
+	}
+	opKeyBytes := []byte(opKey)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +70,7 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 
 			switch {
 			case strings.HasPrefix(path, "/admin/"):
-				if LooksLikeAPIToken(raw) || len(opKey) == 0 || !constantTimeEqualString(raw, string(opKey)) {
+				if LooksLikeAPIToken(raw) || len(opKeyBytes) == 0 || !constantTimeEqualString(raw, opKey) {
 					writeUnauthorized(w)
 					return
 				}
@@ -72,7 +79,7 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 				return
 
 			case strings.HasPrefix(path, "/v1/"):
-				if !LooksLikeAPIToken(raw) || constantTimeEqualString(raw, string(opKey)) {
+				if !LooksLikeAPIToken(raw) || constantTimeEqualString(raw, opKey) {
 					writeUnauthorized(w)
 					return
 				}

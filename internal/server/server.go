@@ -94,13 +94,12 @@ func NewMux(public *PublicAPI, operator *OperatorAPI) http.Handler {
 }
 
 // NewMuxWithAuth mounts handlers and wraps them with bearer/operator auth.
+// Auth middleware always wraps the mux so zero-initialized Options fails closed
+// (unauthenticated /v1/* and /admin/* requests get 401; health probes stay open).
 func NewMuxWithAuth(public *PublicAPI, operator *OperatorAPI, opts Options) http.Handler {
 	mux := http.NewServeMux()
 	MountPublic(mux, public)
 	MountOperator(mux, operator)
-	if opts.Tokens == nil && opts.OperatorKey == "" {
-		return mux
-	}
 	return auth.Middleware(auth.MiddlewareConfig{
 		OperatorKey: opts.OperatorKey,
 		Tokens:      opts.Tokens,

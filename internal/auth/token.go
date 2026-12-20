@@ -36,3 +36,16 @@ func HashSecret(secret string) string {
 func LooksLikeAPIToken(s string) bool {
 	return strings.HasPrefix(s, TokenPrefix)
 }
+
+// ValidateOperatorKey rejects empty or vrd_-prefixed operator keys.
+// Callers (e.g. process startup) should fatal on a non-nil error so a
+// misconfigured VERDICT_OPERATOR_KEY cannot leave both surfaces unusable.
+func ValidateOperatorKey(key string) error {
+	if key == "" {
+		return fmt.Errorf("auth: operator key is required")
+	}
+	if LooksLikeAPIToken(key) {
+		return fmt.Errorf("auth: operator key must not use the %s API token prefix", TokenPrefix)
+	}
+	return nil
+}

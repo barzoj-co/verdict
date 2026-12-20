@@ -111,19 +111,23 @@ func (s *AuthService) CreateToken(ctx context.Context, p *auth.Principal, in Cre
 			return nil, fmt.Errorf("%w: project_ids must be omitted, null, or a non-empty array", ErrInvalid)
 		}
 		projectIDs = append([]uuid.UUID(nil), (*in.ProjectIDs)...)
-		if len(p.ProjectIDs) > 0 {
+		// ProjectIDs != nil means restricted (including empty allowlist).
+		if p.ProjectRestricted() {
 			for _, id := range projectIDs {
 				if !p.AllowedProject(id) {
 					return nil, ErrForbidden
 				}
 			}
 		}
-	} else if len(p.ProjectIDs) > 0 {
+	} else if p.ProjectRestricted() {
 		return nil, ErrForbidden
 	}
 	actorType, err := auth.ParseActorType(in.ActorType)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if actorType == auth.ActorOperator {
+		return nil, fmt.Errorf("%w: actor_type operator is not allowed on public token creation", ErrInvalid)
 	}
 	if len(in.Scopes) == 0 {
 		return nil, fmt.Errorf("%w: scopes must be non-empty", ErrInvalid)
@@ -161,24 +165,27 @@ func (s *AuthService) CreateToken(ctx context.Context, p *auth.Principal, in Cre
 }
 
 // ListTokens lists tokens for the caller's tenant.
+// Requires an unrestricted tenant admin (ProjectIDs == nil).
 func (s *AuthService) ListTokens(ctx context.Context, p *auth.Principal, includeRevoked bool) ([]postgres.APIToken, error) {
-	if p == nil || !p.CanAdminTenant() {
+	if p == nil || !p.CanAdminTenantWide() {
 		return nil, ErrForbidden
 	}
 	return s.Store.ListTokens(ctx, p.TenantID, includeRevoked)
 }
 
 // RevokeToken soft-revokes a token in the caller's tenant.
+// Requires an unrestricted tenant admin (ProjectIDs == nil).
 func (s *AuthService) RevokeToken(ctx context.Context, p *auth.Principal, tokenID uuid.UUID) error {
-	if p == nil || !p.CanAdminTenant() {
+	if p == nil || !p.CanAdminTenantWide() {
 		return ErrForbidden
 	}
 	return s.Store.RevokeToken(ctx, p.TenantID, tokenID, p.Name, string(p.ActorType))
 }
 
 // ListAuditLog returns audit entries for the caller's tenant.
+// Requires an unrestricted tenant admin (ProjectIDs == nil).
 func (s *AuthService) ListAuditLog(ctx context.Context, p *auth.Principal, params postgres.ListAuditLogParams) ([]postgres.AuditEntry, string, error) {
-	if p == nil || !p.CanAdminTenant() {
+	if p == nil || !p.CanAdminTenantWide() {
 		return nil, "", ErrForbidden
 	}
 	return s.Store.ListAuditLog(ctx, p.TenantID, params)
