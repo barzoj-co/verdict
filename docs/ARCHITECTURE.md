@@ -1,10 +1,10 @@
-# Verdict Architecture (T-04)
+# Verdict Architecture (T-05)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), and T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage.
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, and T-05 full-text / trigram / faceted search over live catalog data.
 
 ## Layout
 
@@ -15,9 +15,9 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/verdict` | Process entrypoint |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
-| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links) |
+| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search) |
 | `internal/issueprovider` | Optional read-only tracker adapter interface and registry |
-| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link helpers |
+| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link + search helpers |
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
@@ -37,6 +37,7 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - Cases: `POST/GET /v1/projects/{projectKey}/test-cases`, `GET/PATCH/DELETE /v1/test-cases/{caseRef}`, `GET /v1/test-cases/{caseRef}/revisions`
   - Issue links: `GET/POST /v1/test-cases/{caseRef}/issue-links`, `DELETE /v1/test-cases/{caseRef}/issue-links/{linkId}`
   - Coverage: `GET /v1/issues/coverage`
+  - Search: `GET /v1/search/test-cases`, `GET /v1/search/suites`
 - **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
   - `GET /admin/v1/healthz` (unauthenticated)
   - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
@@ -50,7 +51,7 @@ Auth rules:
 - Operator routes are absent from the public OpenAPI document by construction.
 - Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, and issue-link endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`.
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, and search endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`).
 
 ## Catalog behavior (T-03)
 
@@ -104,6 +105,24 @@ Per linked case, `latest_status` is taken from `test_results` joined to non-dele
 
 `Registry` ships built-in key validators for `jira` and `github`. Custom adapters register by slug with zero schema/API changes. Missing adapters, missing credentials, `not_found`, and tracker outages never fail a write: status becomes `unverified` or `not_found` as appropriate. **No writeback methods** exist on the interface.
 
+## Search (T-05)
+
+### Endpoints (`REQ-SRCH-001`..`006`)
+
+- `GET /v1/search/test-cases` — cross-project faceted case search (`agent:ro`/`agent:rw`/`admin`; `ci:ingest` → `403`)
+- `GET /v1/search/suites` — cross-project suite search by code prefix and name substring (same scopes)
+
+Query params for cases (all combinable): optional `q`, `project` (key or UUID), `suite` (code or UUID), `include_descendants` (default `true`), `status`, `issue_key`, `provider`, `tag`, `has_automation`, `limit` (default 50, max 200), `cursor`.
+
+### Matching & ranking
+
+- Tokenization uses PostgreSQL `'simple'` (no English stemming) so mixed English/Russian and identifiers like `BCKND-426` / `signup_onboarding` match intact.
+- Case codes match via prefix/exact `ILIKE` only (never mid-string), so `ANDR-17` can hit an active issue link without colliding with `TC-ANDR-17`.
+- Other fields use FTS (`plainto_tsquery('simple', q)`) plus escaped `ILIKE` substrings; special characters are parameterized/escaped and always return `200`.
+- Weighted `search_tsv` (migration `010`): `A` automation_key, `B` title, `C` preconditions/expected_result/description, `D` steps JSON text. Tags match via escaped `ILIKE` (array casts are not immutable for generated columns). Active issue keys are joined live into rank weight `A`. Identifier/title boosts rank above step-body-only hits.
+- Soft-deleted projects, cases, suites, and issue links are excluded. Reads use live tables / generated `search_tsv` (read-your-writes).
+- Without `q`, order is `updated_at DESC, id DESC`; with `q`, `rank DESC, updated_at DESC, id DESC`. Cursors are opaque base64url JSON.
+
 ## Code generation pipeline
 
 1. `tsp compile` for `api/public` and `api/operator` with `@typespec/openapi3` (`openapi-versions: ["3.0.0"]`, `warn-as-error: true`, `operation-id-strategy: explicit-only`, `omit-unreachable-types: true`).
@@ -131,7 +150,7 @@ Lookup/storage errors during authentication return `503`; missing, malformed, un
 | `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single` |
 | `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
 
-`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog and issue-link queries run inside `WithTenant`.
+`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog, issue-link, and search queries run inside `WithTenant`.
 
 In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the default tenant if needed, and, when that tenant has no tokens, issues an initial `admin` bearer secret and prints it once to the process log. Concurrent first starts serialize on the tenant row; only the winner receives the secret.
 
@@ -141,9 +160,10 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete)
 - `projects` — per-tenant keys; `suite_seq` / `case_seq` monotonic counters
 - `test_suites` — nestable tree; codes `TS-<KEY>-<n>`
-- `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; `current_revision`; no `requirement_refs`
+- `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; weighted `search_tsv` generated column (migration `010`); `current_revision`; no `requirement_refs`
 - `test_case_revisions` — append-only JSON snapshots
-- `issue_links` — tracker-agnostic links (`provider`, `external_key`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migration `009`)
+- `issue_links` — tracker-agnostic links (`provider`, `external_key`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migration `009`); trigram index on active `external_key` (migration `010`)
+- `test_suites` — trigram indexes on `code`/`name` (migration `010`)
 - `test_runs`, `test_run_expected_cases`, `ci_ingests`, `test_results`, `unmapped_results` — present from T-01 (used by coverage status computation; no public run CRUD yet)
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
 

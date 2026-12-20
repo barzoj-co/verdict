@@ -887,6 +887,111 @@ op deleteIssueLink(
   @body body: ProblemDetails;
 };
 
+@doc("Cursor pagination for search endpoints (higher max than catalog lists).")
+model SearchCursorPageParams {
+  @query
+  @doc("Opaque cursor from a previous page's next_cursor.")
+  cursor?: string;
+
+  @query
+  @doc("Maximum items to return (default 50, max 200).")
+  @minValue(1)
+  @maxValue(200)
+  limit?: int32;
+}
+
+@route("/v1/search/test-cases")
+@get
+@operationId("searchTestCases")
+@summary("Full-text and faceted test case search")
+@doc("Search live test cases in the caller's tenant with optional full-text query and facets. Uses PostgreSQL simple text search and pg_trgm; identifier/title matches rank above step-body matches. Soft-deleted projects, cases, and issue links are excluded. Requires agent:ro, agent:rw, or admin (ci:ingest -> 403). Project-restricted tokens never see disallowed projects.")
+op searchTestCases(
+  ...SearchCursorPageParams,
+
+  @query
+  @doc("Optional search string (full-text + prefix/substring). Special characters are escaped safely.")
+  q?: string,
+
+  @query
+  @doc("Optional project key or project UUID filter.")
+  project?: string,
+
+  @query
+  @doc("Optional suite code (TS-...) or suite UUID. With include_descendants (default true), matches the suite subtree.")
+  suite?: string,
+
+  @query
+  @doc("When filtering by suite, include descendant suites (default true).")
+  include_descendants?: boolean,
+
+  @query
+  @doc("Optional lifecycle status filter.")
+  status?: TestCaseStatus,
+
+  @query
+  @doc("Optional external issue key filter (active links only).")
+  issue_key?: string,
+
+  @query
+  @doc("Optional issue provider slug filter (active links only).")
+  provider?: IssueProviderSlug,
+
+  @query
+  @doc("Optional exact tag filter.")
+  tag?: string,
+
+  @query
+  @doc("When true, only cases with a non-empty automation_key; when false, only cases without one.")
+  has_automation?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: CursorPage<TestCase>;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/search/suites")
+@get
+@operationId("searchSuites")
+@summary("Search test suites by code or name")
+@doc("Search live suites by code prefix (e.g. TS-TMS-2) or name substring within the caller's tenant. Soft-deleted projects and suites are excluded. Requires agent:ro, agent:rw, or admin (ci:ingest -> 403). Project-restricted tokens never see disallowed projects.")
+op searchSuites(
+  ...SearchCursorPageParams,
+
+  @query
+  @doc("Optional search string matched against suite code (prefix) and name (substring).")
+  q?: string,
+
+  @query
+  @doc("Optional project key or project UUID filter.")
+  project?: string,
+): {
+  @statusCode statusCode: 200;
+  @body body: CursorPage<TestSuite>;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
 @route("/v1/issues/coverage")
 @get
 @operationId("getIssueCoverage")
