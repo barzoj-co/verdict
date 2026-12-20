@@ -47,11 +47,35 @@ func (a *OperatorAPI) GetAdminHealthz(ctx context.Context, _ operatorapi.GetAdmi
 	return operatorapi.GetAdminHealthz200JSONResponse{Status: operatorapi.Ok}, nil
 }
 
+// MountPublic registers public strict handlers on mux.
+func MountPublic(mux publicapi.ServeMux, public *PublicAPI) {
+	publicapi.HandlerFromMux(publicapi.NewStrictHandler(public, nil), mux)
+}
+
+// MountOperator registers operator strict handlers on mux.
+func MountOperator(mux operatorapi.ServeMux, operator *OperatorAPI) {
+	operatorapi.HandlerFromMux(operatorapi.NewStrictHandler(operator, nil), mux)
+}
+
+// NewPublicMux mounts public strict handlers on a stdlib ServeMux.
+func NewPublicMux(public *PublicAPI) *http.ServeMux {
+	mux := http.NewServeMux()
+	MountPublic(mux, public)
+	return mux
+}
+
+// NewOperatorMux mounts operator strict handlers on a stdlib ServeMux.
+func NewOperatorMux(operator *OperatorAPI) *http.ServeMux {
+	mux := http.NewServeMux()
+	MountOperator(mux, operator)
+	return mux
+}
+
 // NewMux mounts public and operator strict handlers on a stdlib ServeMux.
 func NewMux(public *PublicAPI, operator *OperatorAPI) http.Handler {
 	mux := http.NewServeMux()
-	publicapi.HandlerFromMux(publicapi.NewStrictHandler(public, nil), mux)
-	operatorapi.HandlerFromMux(operatorapi.NewStrictHandler(operator, nil), mux)
+	MountPublic(mux, public)
+	MountOperator(mux, operator)
 	return mux
 }
 

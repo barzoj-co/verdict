@@ -16,7 +16,7 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
 | `internal/store/postgres` | PostgreSQL driver, migrations, tenant context helpers |
 | `migrations/` | Embedded SQL migrations |
-| `internal/apigen` | Contract tests against generated public OpenAPI |
+| `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
 | `test/e2e` | Real Postgres + live HTTP E2E harness |
 | `docs/` | Engineering standards and this architecture note |
@@ -42,7 +42,13 @@ Shared error shape (`ProblemDetails`) and cursor pagination primitives live in `
 
 ## Storage (PostgreSQL 16)
 
-Migrations are embedded (`//go:embed`) under `migrations/` and applied at process start under a bootstrap advisory lock. First boot uses `VERDICT_ADMIN_DATABASE_URL` with a `CREATEROLE` or superuser connection to create `verdict_migrator` and `verdict_app`. Later starts may use the migrator DSN when those roles already exist. Runtime queries use only `VERDICT_APP_DATABASE_URL` as `verdict_app`; Open rejects superuser or `BYPASSRLS` runtime connections.
+Role separation (admin → migrator → app):
+
+1. **Admin** (`VERDICT_ADMIN_DATABASE_URL`, optional): used only with `-bootstrap-roles` to create `verdict_migrator` and `verdict_app`. Requires a `CREATEROLE` or superuser connection. Passwords are set only at `CREATE ROLE` time and are never rewritten on later boots.
+2. **Migrator** (`VERDICT_MIGRATOR_DATABASE_URL`, required): applies embedded SQL migrations (`//go:embed` under `migrations/`).
+3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool as `verdict_app`. Startup asserts `current_user = verdict_app` and rejects `rolsuper` / `rolbypassrls`.
+
+`EnsureRoles` and `Migrate` run under a PostgreSQL advisory lock so concurrent process starts do not race.
 
 Bootstrap schema:
 
@@ -60,8 +66,8 @@ Enforcement:
 
 ## Packaging
 
-- Multi-stage `Dockerfile` builds a non-root static binary image (Node 22 for TypeSpec generate)
-- `compose.yml` runs the Go server with `postgres:16-alpine` for one-command local startup
+- Multi-stage `Dockerfile`: Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot`
+- `compose.yml` runs the Go server with `postgres:16-alpine` and `-bootstrap-roles` for one-command local startup
 
 ## CI baseline
 

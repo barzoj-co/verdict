@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"net/http"
 	"os"
@@ -14,17 +15,25 @@ import (
 )
 
 func main() {
+	bootstrapRoles := flag.Bool("bootstrap-roles", false, "create verdict_migrator and verdict_app using VERDICT_ADMIN_DATABASE_URL")
+	flag.Parse()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	cfg := postgres.Config{
 		AdminDSN:         os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
+		MigratorDSN:      os.Getenv("VERDICT_MIGRATOR_DATABASE_URL"),
 		AppDSN:           os.Getenv("VERDICT_APP_DATABASE_URL"),
 		AppPassword:      os.Getenv("VERDICT_APP_PASSWORD"),
 		MigratorPassword: os.Getenv("VERDICT_MIGRATOR_PASSWORD"),
+		BootstrapRoles:   *bootstrapRoles,
 	}
-	if cfg.AdminDSN == "" || cfg.AppDSN == "" {
-		log.Fatal("VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL are required")
+	if cfg.AppDSN == "" || cfg.MigratorDSN == "" {
+		log.Fatal("VERDICT_APP_DATABASE_URL and VERDICT_MIGRATOR_DATABASE_URL are required")
+	}
+	if cfg.BootstrapRoles && cfg.AdminDSN == "" {
+		log.Fatal("VERDICT_ADMIN_DATABASE_URL is required with -bootstrap-roles")
 	}
 
 	store, err := postgres.Open(ctx, cfg)

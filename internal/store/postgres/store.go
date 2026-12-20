@@ -16,36 +16,48 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
-// Config controls admin (migration) and runtime (app) database access.
+// Config controls role bootstrap, migrations, and runtime database access.
 type Config struct {
-	// AdminDSN is used to apply migrations and, on first bootstrap, ensure roles.
-	// First boot requires a superuser or CREATEROLE connection. Later starts may
-	// use the migrator role when the runtime roles already exist.
+	// AdminDSN is optional and used only when BootstrapRoles is true.
+	// First boot requires a superuser or CREATEROLE connection.
 	AdminDSN string
+	// MigratorDSN is required and used to apply migrations as verdict_migrator.
+	MigratorDSN string
 	// AppDSN is the runtime connection string for role verdict_app.
 	AppDSN string
-	// AppPassword is applied to verdict_app when ensuring roles (local/compose).
+	// AppPassword is required when creating verdict_app (BootstrapRoles).
+	// May also be taken from AppDSN when unset.
 	AppPassword string
-	// MigratorPassword is applied to verdict_migrator when ensuring roles.
-	// Required when the migrator role does not yet exist. Empty on later starts
-	// leaves the existing password unchanged.
+	// MigratorPassword is required when creating verdict_migrator (BootstrapRoles).
 	MigratorPassword string
+	// BootstrapRoles creates verdict_migrator / verdict_app via AdminDSN.
+	BootstrapRoles bool
 }
 
-// Open migrates the schema with the admin DSN, then opens a pool as verdict_app.
+// Open optionally bootstraps roles, migrates as verdict_migrator, then opens a verdict_app pool.
 func Open(ctx context.Context, cfg Config) (*Store, error) {
-	if cfg.AdminDSN == "" {
-		return nil, fmt.Errorf("postgres: admin DSN is required")
-	}
 	if cfg.AppDSN == "" {
 		return nil, fmt.Errorf("postgres: app DSN is required")
 	}
+	if cfg.MigratorDSN == "" {
+		return nil, fmt.Errorf("postgres: migrator DSN is required")
+	}
+	if cfg.BootstrapRoles && cfg.AdminDSN == "" {
+		return nil, fmt.Errorf("postgres: admin DSN is required to bootstrap roles")
+	}
 
-	if err := withBootstrapLock(ctx, cfg.AdminDSN, func() error {
-		if err := EnsureRoles(ctx, cfg); err != nil {
-			return err
+	lockDSN := cfg.MigratorDSN
+	if cfg.BootstrapRoles {
+		lockDSN = cfg.AdminDSN
+	}
+
+	if err := withBootstrapLock(ctx, lockDSN, func() error {
+		if cfg.BootstrapRoles {
+			if err := EnsureRoles(ctx, cfg); err != nil {
+				return err
+			}
 		}
-		return Migrate(ctx, cfg.AdminDSN)
+		return Migrate(ctx, cfg.MigratorDSN)
 	}); err != nil {
 		return nil, err
 	}
@@ -67,10 +79,10 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
-func withBootstrapLock(ctx context.Context, adminDSN string, fn func() error) error {
-	pool, err := pgxpool.New(ctx, adminDSN)
+func withBootstrapLock(ctx context.Context, dsn string, fn func() error) error {
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		return fmt.Errorf("postgres: open admin pool for bootstrap lock: %w", err)
+		return fmt.Errorf("postgres: open pool for bootstrap lock: %w", err)
 	}
 	defer pool.Close()
 

@@ -2,7 +2,7 @@
 -- Roles are ensured by the migrator (Go) before this script runs.
 -- Runtime role verdict_app is intentionally non-superuser with restricted privileges.
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- gen_random_uuid() is built into PostgreSQL 13+; no extension required.
 
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY,

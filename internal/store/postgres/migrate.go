@@ -12,11 +12,11 @@ import (
 	"github.com/barzoj-co/verdict/migrations"
 )
 
-// Migrate applies embedded SQL migrations idempotently using the admin DSN.
-func Migrate(ctx context.Context, adminDSN string) error {
-	pool, err := pgxpool.New(ctx, adminDSN)
+// Migrate applies embedded SQL migrations idempotently using the migrator DSN.
+func Migrate(ctx context.Context, migratorDSN string) error {
+	pool, err := pgxpool.New(ctx, migratorDSN)
 	if err != nil {
-		return fmt.Errorf("postgres: open admin pool for migrate: %w", err)
+		return fmt.Errorf("postgres: open migrator pool for migrate: %w", err)
 	}
 	defer pool.Close()
 

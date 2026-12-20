@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/barzoj-co/verdict/internal/server"
@@ -74,6 +76,54 @@ func TestTenantIsolationStorageLevel(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	t.Run("tenant_a_cannot_insert_as_tenant_b", func(t *testing.T) {
+		tx, err := store.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantA.String()); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO audit_log (tenant_id, actor_type, actor_id, action, entity_type, entity_id)
+			VALUES ($1, 'operator', 'e2e', 'create', 'tenant', $2)`, tenantB, tenantB.String())
+		if err == nil {
+			t.Fatal("expected RLS WITH CHECK rejection for cross-tenant INSERT")
+		}
+		if !isInsufficientPrivilege(err) {
+			t.Fatalf("expected insufficient_privilege (42501), got: %v", err)
+		}
+	})
+
+	t.Run("tenant_a_update_tenant_b_affects_zero_rows", func(t *testing.T) {
+		const originalName = "tenant-b"
+		tx, err := store.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenantA.String()); err != nil {
+			t.Fatal(err)
+		}
+		tag, err := tx.Exec(ctx, `UPDATE tenants SET name = 'hacked-by-a' WHERE id = $1`, tenantB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag.RowsAffected() != 0 {
+			t.Fatalf("expected 0 rows updated across tenants, got %d", tag.RowsAffected())
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var name string
+		if err := admin.QueryRow(ctx, `SELECT name FROM tenants WHERE id = $1`, tenantB).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if name != originalName {
+			t.Fatalf("tenant B row changed: got %q want %q", name, originalName)
 		}
 	})
 }
@@ -163,8 +213,15 @@ func isInsufficientPrivilege(err error) bool {
 	if err == nil {
 		return false
 	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "42501" {
+		return true
+	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "permission denied") || strings.Contains(msg, "insufficient_privilege")
+	return strings.Contains(msg, "permission denied") ||
+		strings.Contains(msg, "insufficient_privilege") ||
+		strings.Contains(msg, "row-level security") ||
+		strings.Contains(msg, "new row violates")
 }
 
 func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
@@ -177,15 +234,18 @@ func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 func testConfig(t *testing.T) postgres.Config {
 	t.Helper()
 	admin := envFirst("VERDICT_E2E_ADMIN_DATABASE_URL", "VERDICT_ADMIN_DATABASE_URL")
+	migrator := envFirst("VERDICT_E2E_MIGRATOR_DATABASE_URL", "VERDICT_MIGRATOR_DATABASE_URL")
 	app := envFirst("VERDICT_E2E_APP_DATABASE_URL", "VERDICT_APP_DATABASE_URL")
-	if admin == "" || app == "" {
-		t.Skip("E2E database URLs not set; set VERDICT_E2E_ADMIN_DATABASE_URL and VERDICT_E2E_APP_DATABASE_URL")
+	if admin == "" || migrator == "" || app == "" {
+		t.Skip("E2E database URLs not set; set VERDICT_E2E_ADMIN_DATABASE_URL, VERDICT_E2E_MIGRATOR_DATABASE_URL, and VERDICT_E2E_APP_DATABASE_URL")
 	}
 	return postgres.Config{
 		AdminDSN:         admin,
+		MigratorDSN:      migrator,
 		AppDSN:           app,
-		AppPassword:      envFirst("VERDICT_APP_PASSWORD", "verdict_app_dev"),
-		MigratorPassword: envFirst("VERDICT_MIGRATOR_PASSWORD", "verdict_migrator_dev"),
+		AppPassword:      envFirst("VERDICT_APP_PASSWORD"),
+		MigratorPassword: envFirst("VERDICT_MIGRATOR_PASSWORD"),
+		BootstrapRoles:   true,
 	}
 }
 

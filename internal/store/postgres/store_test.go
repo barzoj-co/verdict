@@ -47,8 +47,8 @@ func TestReadyzNilDBPath(t *testing.T) {
 	// Covered in server tests; keep store Open failure path here.
 	t.Parallel()
 	_, err := Open(context.Background(), Config{
-		AdminDSN: "postgres://postgres:postgres@127.0.0.1:1/nope?sslmode=disable",
-		AppDSN:   "postgres://verdict_app:x@127.0.0.1:1/nope?sslmode=disable",
+		MigratorDSN: "postgres://verdict_migrator:x@127.0.0.1:1/nope?sslmode=disable",
+		AppDSN:      "postgres://verdict_app:x@127.0.0.1:1/nope?sslmode=disable",
 	})
 	if err == nil {
 		t.Fatal("expected open failure against closed port")

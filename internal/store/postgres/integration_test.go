@@ -15,7 +15,7 @@ import (
 func TestStoreOpenMigratePingTenant(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
-		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -33,7 +33,7 @@ func TestStoreOpenMigratePingTenant(t *testing.T) {
 		t.Fatal("Pool is nil")
 	}
 
-	if err := Migrate(ctx, cfg.AdminDSN); err != nil {
+	if err := Migrate(ctx, cfg.MigratorDSN); err != nil {
 		t.Fatalf("Migrate again: %v", err)
 	}
 
@@ -68,15 +68,18 @@ func TestOpenRequiresDSNs(t *testing.T) {
 	if _, err := Open(ctx, Config{}); err == nil {
 		t.Fatal("expected error for empty config")
 	}
-	if _, err := Open(ctx, Config{AdminDSN: "postgres://x"}); err == nil {
-		t.Fatal("expected error for missing app DSN")
+	if _, err := Open(ctx, Config{AppDSN: "postgres://x"}); err == nil {
+		t.Fatal("expected error for missing migrator DSN")
+	}
+	if _, err := Open(ctx, Config{AppDSN: "postgres://x", MigratorDSN: "postgres://y", BootstrapRoles: true}); err == nil {
+		t.Fatal("expected error for missing admin DSN when bootstrapping")
 	}
 }
 
 func TestOpenRejectsSuperuserRuntimeDSN(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
-		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -91,7 +94,7 @@ func TestOpenRejectsSuperuserRuntimeDSN(t *testing.T) {
 func TestConcurrentOpen(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
-		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
@@ -139,10 +142,10 @@ func TestHelpers(t *testing.T) {
 	}
 }
 
-func TestEnsureRolesSkipsWhenAppCannotCreate(t *testing.T) {
+func TestEnsureRolesRequiresAdminPrivilege(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
-		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -154,15 +157,15 @@ func TestEnsureRolesSkipsWhenAppCannotCreate(t *testing.T) {
 
 	appCfg := cfg
 	appCfg.AdminDSN = cfg.AppDSN
-	if err := EnsureRoles(ctx, appCfg); err != nil {
-		t.Fatalf("EnsureRoles as verdict_app after bootstrap: %v", err)
+	if err := EnsureRoles(ctx, appCfg); err == nil {
+		t.Fatal("expected EnsureRoles to reject verdict_app as admin")
 	}
 }
 
 func TestWithTenantError(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
-		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -181,10 +184,10 @@ func TestWithTenantError(t *testing.T) {
 	}
 }
 
-func TestOpenWithMigratorAdminAfterBootstrap(t *testing.T) {
+func TestOpenWithoutBootstrapAfterRolesExist(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
-		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -195,18 +198,46 @@ func TestOpenWithMigratorAdminAfterBootstrap(t *testing.T) {
 	}
 	store.Close()
 
-	adminURL, err := url.Parse(cfg.AdminDSN)
+	later := cfg
+	later.BootstrapRoles = false
+	later.AdminDSN = ""
+	store, err = Open(ctx, later)
+	if err != nil {
+		t.Fatalf("Open without bootstrap after roles exist: %v", err)
+	}
+	store.Close()
+}
+
+func TestEnsureRolesDoesNotRewriteExistingPassword(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	store, err := Open(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminURL.User = url.UserPassword("verdict_migrator", cfg.MigratorPassword)
-	later := cfg
-	later.AdminDSN = adminURL.String()
-	store, err = Open(ctx, later)
-	if err != nil {
-		t.Fatalf("Open with migrator admin DSN: %v", err)
-	}
 	store.Close()
+
+	// Re-run EnsureRoles with a different migrator password; existing role must keep working.
+	rewrite := cfg
+	rewrite.MigratorPassword = "must-not-be-applied-" + uuid.NewString()
+	if err := EnsureRoles(ctx, rewrite); err != nil {
+		t.Fatal(err)
+	}
+
+	u, err := url.Parse(cfg.MigratorDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, u.String())
+	if err != nil {
+		t.Fatalf("migrator DSN must still authenticate after EnsureRoles: %v", err)
+	}
+	pool.Close()
 }
 
 func TestMigrateInvalidDSN(t *testing.T) {
@@ -218,19 +249,23 @@ func TestMigrateInvalidDSN(t *testing.T) {
 
 func integrationConfig() (Config, bool) {
 	admin := os.Getenv("VERDICT_ADMIN_DATABASE_URL")
+	migrator := os.Getenv("VERDICT_MIGRATOR_DATABASE_URL")
 	app := os.Getenv("VERDICT_APP_DATABASE_URL")
-	if admin == "" || app == "" {
+	if admin == "" || migrator == "" || app == "" {
 		admin = os.Getenv("VERDICT_E2E_ADMIN_DATABASE_URL")
+		migrator = os.Getenv("VERDICT_E2E_MIGRATOR_DATABASE_URL")
 		app = os.Getenv("VERDICT_E2E_APP_DATABASE_URL")
 	}
-	if admin == "" || app == "" {
+	if admin == "" || migrator == "" || app == "" {
 		return Config{}, false
 	}
 	return Config{
 		AdminDSN:         admin,
+		MigratorDSN:      migrator,
 		AppDSN:           app,
 		AppPassword:      envOr("VERDICT_APP_PASSWORD", "verdict_app_dev"),
 		MigratorPassword: envOr("VERDICT_MIGRATOR_PASSWORD", "verdict_migrator_dev"),
+		BootstrapRoles:   true,
 	}, true
 }
 
