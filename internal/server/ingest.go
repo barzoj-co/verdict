@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/ingest"
 	"github.com/barzoj-co/verdict/internal/service"
@@ -70,31 +71,6 @@ func mapIngestIssues(items []service.IngestIssue) []publicapi.VerdictCommonInges
 	out := make([]publicapi.VerdictCommonIngestIssue, 0, len(items))
 	for _, it := range items {
 		out = append(out, publicapi.VerdictCommonIngestIssue{Code: it.Code, Message: it.Message})
-	}
-	return out
-}
-
-func mapUnmappedResult(r postgres.UnmappedResult) publicapi.VerdictCommonUnmappedResult {
-	occ := r.OccurrenceCount
-	if occ < 1 {
-		occ = 1
-	}
-	out := publicapi.VerdictCommonUnmappedResult{
-		Id:              r.ID,
-		RunId:           r.RunID,
-		AutomationKey:   r.AutomationKey,
-		RawName:         r.RawName,
-		Status:          publicapi.VerdictCommonTestResultStatus(r.Status),
-		DurationMs:      r.DurationMs,
-		ErrorMessage:    r.ErrorMessage,
-		Duplicate:       r.Duplicate,
-		OccurrenceCount: occ,
-		IsCurrent:       r.IsCurrent,
-		CreatedAt:       r.CreatedAt,
-	}
-	if r.SupersededBy != nil {
-		id := *r.SupersededBy
-		out.SupersededBy = &id
 	}
 	return out
 }
@@ -169,7 +145,7 @@ func (a *PublicAPI) ListUnmappedResults(ctx context.Context, request publicapi.L
 	}
 	out := make([]publicapi.VerdictCommonUnmappedResult, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapUnmappedResult(it))
+		out = append(out, apiencode.MapUnmappedResult(it))
 	}
 	resp := publicapi.ListUnmappedResults200JSONResponse{Items: out}
 	if next != "" {

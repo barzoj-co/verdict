@@ -102,6 +102,34 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 		}
 	})
 
+	t.Run("mcp_token_ok", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("mcp_missing_token_401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("mcp_operator_key_401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		req.Header.Set("Authorization", "Bearer "+opKey)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
 	t.Run("revoked_401", func(t *testing.T) {
 		now := time.Now()
 		revoked := now.Add(-time.Minute)

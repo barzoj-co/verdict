@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
@@ -58,7 +59,7 @@ func (a *PublicAPI) CreateTestRun(ctx context.Context, request publicapi.CreateT
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.CreateTestRun201JSONResponse(mapTestRun(*out)), nil
+	return publicapi.CreateTestRun201JSONResponse(apiencode.MapTestRun(*out)), nil
 }
 
 // ListTestRuns lists runs for a project.
@@ -104,7 +105,7 @@ func (a *PublicAPI) ListTestRuns(ctx context.Context, request publicapi.ListTest
 	}
 	out := make([]publicapi.VerdictCommonTestRun, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapTestRun(it))
+		out = append(out, apiencode.MapTestRun(it))
 	}
 	resp := publicapi.ListTestRuns200JSONResponse{Items: out}
 	if next != "" {
@@ -135,7 +136,7 @@ func (a *PublicAPI) GetTestRun(ctx context.Context, request publicapi.GetTestRun
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.GetTestRun200JSONResponse(mapTestRun(*out)), nil
+	return publicapi.GetTestRun200JSONResponse(apiencode.MapTestRun(*out)), nil
 }
 
 // UpdateTestRun marks a run finished.
@@ -166,7 +167,7 @@ func (a *PublicAPI) UpdateTestRun(ctx context.Context, request publicapi.UpdateT
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.UpdateTestRun200JSONResponse(mapTestRun(*out)), nil
+	return publicapi.UpdateTestRun200JSONResponse(apiencode.MapTestRun(*out)), nil
 }
 
 // SubmitTestResult submits a single result.
@@ -198,7 +199,7 @@ func (a *PublicAPI) SubmitTestResult(ctx context.Context, request publicapi.Subm
 	if len(out) == 0 {
 		return publicapi.SubmitTestResult400JSONResponse(problem("Bad Request", 400)), nil
 	}
-	return publicapi.SubmitTestResult201JSONResponse(mapTestResult(out[0])), nil
+	return publicapi.SubmitTestResult201JSONResponse(apiencode.MapTestResult(out[0])), nil
 }
 
 // SubmitTestResultsBatch submits results atomically.
@@ -232,7 +233,7 @@ func (a *PublicAPI) SubmitTestResultsBatch(ctx context.Context, request publicap
 	}
 	mapped := make([]publicapi.VerdictCommonTestResult, 0, len(out))
 	for _, r := range out {
-		mapped = append(mapped, mapTestResult(r))
+		mapped = append(mapped, apiencode.MapTestResult(r))
 	}
 	return publicapi.SubmitTestResultsBatch201JSONResponse{Items: mapped}, nil
 }
@@ -271,7 +272,7 @@ func (a *PublicAPI) ListTestResults(ctx context.Context, request publicapi.ListT
 	}
 	out := make([]publicapi.VerdictCommonTestResult, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapTestResult(it))
+		out = append(out, apiencode.MapTestResult(it))
 	}
 	resp := publicapi.ListTestResults200JSONResponse{Items: out}
 	if next != "" {

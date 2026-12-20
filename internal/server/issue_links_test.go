@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
@@ -502,7 +503,7 @@ func TestMapIssueLinkAndCoverage(t *testing.T) {
 	t.Parallel()
 	ac := "AC1"
 	url := "https://example.test/x"
-	link := mapIssueLink(postgres.IssueLink{
+	link := apiencode.MapIssueLink(postgres.IssueLink{
 		ID: uuid.New(), TestCaseID: uuid.New(), TestCaseCode: "TC-A-1",
 		Provider: "jira", IssueKey: "A-1", ACID: &ac, URL: &url,
 		VerificationStatus: "verified", CreatedAt: time.Now().UTC(), CreatedBy: "rw",
@@ -511,7 +512,7 @@ func TestMapIssueLinkAndCoverage(t *testing.T) {
 		t.Fatalf("map link: %+v", link)
 	}
 
-	cov := mapIssueCoverage(postgres.IssueCoverage{
+	cov := apiencode.MapIssueCoverage(postgres.IssueCoverage{
 		Provider: "github", IssueKey: "org/repo#1", Branch: "feat",
 		Cases: []postgres.IssueCoverageCase{{
 			TestCaseID: uuid.New(), TestCaseCode: "TC-A-1", ProjectKey: "A",
@@ -532,7 +533,7 @@ func TestMapIssueLinkAndCoverage(t *testing.T) {
 		t.Fatalf("map summary: %+v", cov.Summary)
 	}
 
-	empty := mapIssueCoverage(postgres.IssueCoverage{IssueKey: "NONE", Cases: nil})
+	empty := apiencode.MapIssueCoverage(postgres.IssueCoverage{IssueKey: "NONE", Cases: nil})
 	if empty.Provider != nil || empty.Branch != nil || len(empty.Cases) != 0 {
 		t.Fatalf("empty map: %+v", empty)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
@@ -64,7 +65,7 @@ func (a *PublicAPI) CreateTestCase(ctx context.Context, request publicapi.Create
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.CreateTestCase201JSONResponse(mapTestCase(*out)), nil
+	return publicapi.CreateTestCase201JSONResponse(apiencode.MapTestCase(*out)), nil
 }
 
 // ListTestCases lists cases in a project.
@@ -113,7 +114,7 @@ func (a *PublicAPI) ListTestCases(ctx context.Context, request publicapi.ListTes
 	}
 	out := make([]publicapi.VerdictCommonTestCase, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapTestCase(it))
+		out = append(out, apiencode.MapTestCase(it))
 	}
 	resp := publicapi.ListTestCases200JSONResponse{Items: out}
 	if next != "" {
@@ -146,7 +147,7 @@ func (a *PublicAPI) GetTestCase(ctx context.Context, request publicapi.GetTestCa
 		return nil, err
 	}
 	return publicapi.GetTestCase200JSONResponse{
-		Body:    mapTestCase(*out),
+		Body:    apiencode.MapTestCase(*out),
 		Headers: publicapi.GetTestCase200ResponseHeaders{Etag: service.ETagForVersion(out.Version)},
 	}, nil
 }
@@ -175,7 +176,7 @@ func (a *PublicAPI) ListTestCaseRevisions(ctx context.Context, request publicapi
 	}
 	out := make([]publicapi.VerdictCommonTestCaseRevision, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapRevision(it))
+		out = append(out, apiencode.MapRevision(it))
 	}
 	return publicapi.ListTestCaseRevisions200JSONResponse{Items: out}, nil
 }
@@ -244,7 +245,7 @@ func (a *PublicAPI) UpdateTestCase(ctx context.Context, request publicapi.Update
 		return nil, err
 	}
 	return publicapi.UpdateTestCase200JSONResponse{
-		Body:    mapTestCase(*out),
+		Body:    apiencode.MapTestCase(*out),
 		Headers: publicapi.UpdateTestCase200ResponseHeaders{Etag: service.ETagForVersion(out.Version)},
 	}, nil
 }

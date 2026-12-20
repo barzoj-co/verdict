@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 )
@@ -34,7 +35,7 @@ func (a *PublicAPI) CreateSuite(ctx context.Context, request publicapi.CreateSui
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.CreateSuite201JSONResponse(mapSuite(*out)), nil
+	return publicapi.CreateSuite201JSONResponse(apiencode.MapSuite(*out)), nil
 }
 
 // ListSuites lists suites in a project.
@@ -66,7 +67,7 @@ func (a *PublicAPI) ListSuites(ctx context.Context, request publicapi.ListSuites
 	}
 	out := make([]publicapi.VerdictCommonTestSuite, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapSuite(it))
+		out = append(out, apiencode.MapSuite(it))
 	}
 	return publicapi.ListSuites200JSONResponse{Items: out}, nil
 }
@@ -95,15 +96,15 @@ func (a *PublicAPI) GetSuite(ctx context.Context, request publicapi.GetSuiteRequ
 	if err != nil {
 		return nil, err
 	}
-	resp := publicapi.GetSuite200JSONResponse{Suite: mapSuite(detail.Suite)}
+	resp := publicapi.GetSuite200JSONResponse{Suite: apiencode.MapSuite(detail.Suite)}
 	if includeDesc {
 		desc := make([]publicapi.VerdictCommonTestSuite, 0, len(detail.Descendants))
 		for _, s := range detail.Descendants {
-			desc = append(desc, mapSuite(s))
+			desc = append(desc, apiencode.MapSuite(s))
 		}
 		cases := make([]publicapi.VerdictCommonTestCase, 0, len(detail.Cases))
 		for _, c := range detail.Cases {
-			cases = append(cases, mapTestCase(c))
+			cases = append(cases, apiencode.MapTestCase(c))
 		}
 		resp.Descendants = &desc
 		resp.Cases = &cases
@@ -136,7 +137,7 @@ func (a *PublicAPI) UpdateSuite(ctx context.Context, request publicapi.UpdateSui
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.UpdateSuite200JSONResponse(mapSuite(*out)), nil
+	return publicapi.UpdateSuite200JSONResponse(apiencode.MapSuite(*out)), nil
 }
 
 // DeleteSuite soft-deletes an empty suite.

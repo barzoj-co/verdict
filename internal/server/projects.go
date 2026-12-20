@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 )
@@ -34,7 +35,7 @@ func (a *PublicAPI) CreateProject(ctx context.Context, request publicapi.CreateP
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.CreateProject201JSONResponse(mapProject(*out)), nil
+	return publicapi.CreateProject201JSONResponse(apiencode.MapProject(*out)), nil
 }
 
 // ListProjects lists projects visible to the caller.
@@ -59,7 +60,7 @@ func (a *PublicAPI) ListProjects(ctx context.Context, request publicapi.ListProj
 	}
 	out := make([]publicapi.VerdictCommonProject, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapProject(it))
+		out = append(out, apiencode.MapProject(it))
 	}
 	return publicapi.ListProjects200JSONResponse{Items: out}, nil
 }
@@ -87,7 +88,7 @@ func (a *PublicAPI) GetProject(ctx context.Context, request publicapi.GetProject
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.GetProject200JSONResponse(mapProject(*out)), nil
+	return publicapi.GetProject200JSONResponse(apiencode.MapProject(*out)), nil
 }
 
 // UpdateProject patches a project.
@@ -115,7 +116,7 @@ func (a *PublicAPI) UpdateProject(ctx context.Context, request publicapi.UpdateP
 	if err != nil {
 		return nil, err
 	}
-	return publicapi.UpdateProject200JSONResponse(mapProject(*out)), nil
+	return publicapi.UpdateProject200JSONResponse(apiencode.MapProject(*out)), nil
 }
 
 // DeleteProject soft-deletes a project.

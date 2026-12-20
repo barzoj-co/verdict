@@ -93,7 +93,7 @@ func TestHealthzAndReadyz(t *testing.T) {
 	t.Run("empty_options_fails_closed", func(t *testing.T) {
 		t.Parallel()
 		// Zero Options still wraps auth middleware: unauthenticated API calls are 401.
-		for _, path := range []string{"/v1/tokens", "/admin/v1/tenants"} {
+		for _, path := range []string{"/v1/tokens", "/admin/v1/tenants", "/mcp"} {
 			rec := httptest.NewRecorder()
 			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 			if rec.Code != http.StatusUnauthorized {

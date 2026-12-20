@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
@@ -41,7 +42,7 @@ func (a *PublicAPI) ListTestCaseHistory(ctx context.Context, request publicapi.L
 	}
 	out := make([]publicapi.VerdictCommonCaseHistoryEntry, 0, len(items))
 	for _, e := range items {
-		out = append(out, mapCaseHistoryEntry(e))
+		out = append(out, apiencode.MapCaseHistoryEntry(e))
 	}
 	return publicapi.ListTestCaseHistory200JSONResponse{Items: out}, nil
 }
@@ -77,7 +78,7 @@ func (a *PublicAPI) ListFailingTests(ctx context.Context, request publicapi.List
 	}
 	out := make([]publicapi.VerdictCommonFailingTestCase, 0, len(items))
 	for _, e := range items {
-		out = append(out, mapFailingTestCase(e))
+		out = append(out, apiencode.MapFailingTestCase(e))
 	}
 	return publicapi.ListFailingTests200JSONResponse{Items: out}, nil
 }
@@ -116,7 +117,7 @@ func (a *PublicAPI) ListFlakyTests(ctx context.Context, request publicapi.ListFl
 	}
 	out := make([]publicapi.VerdictCommonFlakyTestCase, 0, len(items))
 	for _, e := range items {
-		out = append(out, mapFlakyTestCase(e))
+		out = append(out, apiencode.MapFlakyTestCase(e))
 	}
 	return publicapi.ListFlakyTests200JSONResponse{Items: out}, nil
 }
