@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/ingest"
 	"github.com/barzoj-co/verdict/internal/server"
 	"github.com/barzoj-co/verdict/internal/service"
@@ -61,8 +62,8 @@ func main() {
 	}
 
 	operatorKey := os.Getenv("VERDICT_OPERATOR_KEY")
-	if operatorKey == "" {
-		log.Fatal("VERDICT_OPERATOR_KEY is required")
+	if err := auth.ValidateOperatorKey(operatorKey); err != nil {
+		log.Fatal(err)
 	}
 
 	store, err := postgres.Open(ctx, cfg)

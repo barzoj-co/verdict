@@ -127,3 +127,34 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 		}
 	})
 }
+
+func TestMiddlewareRejectsVrdPrefixedOperatorKey(t *testing.T) {
+	t.Parallel()
+	for _, badOp := range []string{
+		"vrd_misconfigured-operator-key",
+		"  vrd_padded-misconfigured-operator-key  ",
+	} {
+		h := auth.Middleware(auth.MiddlewareConfig{
+			OperatorKey: badOp,
+			Tokens:      &memTokens{byHash: map[string]*auth.TokenRecord{}},
+		})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/v1/tenants", nil)
+		req.Header.Set("Authorization", "Bearer "+badOp)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("vrd_ operator key %q on admin: got %d", badOp, rec.Code)
+		}
+
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer "+badOp)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("vrd_ operator key %q on public: got %d", badOp, rec.Code)
+		}
+	}
+}
