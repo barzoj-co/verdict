@@ -149,3 +149,196 @@ model AuditEntry {
   @doc("When the action was recorded.")
   created_at: utcDateTime;
 }
+
+@doc("Project key: uppercase letter then 1-9 uppercase letters/digits (2-10 chars total).")
+@pattern("^[A-Z][A-Z0-9]{1,9}$")
+scalar ProjectKey extends string;
+
+@doc("Test case status lifecycle.")
+union TestCaseStatus {
+  active: "active",
+  draft: "draft",
+  deprecated: "deprecated",
+}
+
+@doc("Test case priority.")
+union TestCasePriority {
+  low: "low",
+  medium: "medium",
+  high: "high",
+  critical: "critical",
+}
+
+@doc("Ordered test step with action and expected outcome.")
+model TestStep {
+  @doc("Action to perform.")
+  action: string;
+
+  @doc("Expected outcome for this step.")
+  expected: string;
+}
+
+@doc("Tenant project identified by a unique key.")
+model Project {
+  @doc("Project identifier.")
+  id: uuid;
+
+  @doc("Unique project key within the tenant.")
+  key: ProjectKey;
+
+  @doc("Display name.")
+  name: string;
+
+  @doc("Optional description.")
+  description: string;
+
+  @doc("Creation timestamp.")
+  created_at: utcDateTime;
+
+  @doc("Creating actor.")
+  created_by: string;
+
+  @doc("Last update timestamp.")
+  updated_at: utcDateTime;
+
+  @doc("Last updating actor.")
+  updated_by: string;
+
+  @doc("Soft-delete timestamp when present.")
+  deleted_at?: utcDateTime;
+
+  @doc("Soft-delete actor when present.")
+  deleted_by?: string;
+}
+
+@doc("Nestable test suite with server-assigned TS-<KEY>-<n> code.")
+model TestSuite {
+  @doc("Suite identifier.")
+  id: uuid;
+
+  @doc("Owning project identifier.")
+  project_id: uuid;
+
+  @doc("Owning project key.")
+  project_key: ProjectKey;
+
+  @doc("Optional parent suite identifier (root when omitted).")
+  parent_id?: uuid;
+
+  @doc("Server-assigned suite code (immutable).")
+  code: string;
+
+  @doc("Display name.")
+  name: string;
+
+  @doc("Optional description.")
+  description: string;
+
+  @doc("Creation timestamp.")
+  created_at: utcDateTime;
+
+  @doc("Creating actor.")
+  created_by: string;
+
+  @doc("Last update timestamp.")
+  updated_at: utcDateTime;
+
+  @doc("Last updating actor.")
+  updated_by: string;
+
+  @doc("Soft-delete timestamp when present.")
+  deleted_at?: utcDateTime;
+
+  @doc("Soft-delete actor when present.")
+  deleted_by?: string;
+}
+
+@doc("Test case with server-assigned TC-<KEY>-<n> code and optimistic concurrency version.")
+model TestCase {
+  @doc("Case identifier.")
+  id: uuid;
+
+  @doc("Owning project identifier.")
+  project_id: uuid;
+
+  @doc("Owning project key.")
+  project_key: ProjectKey;
+
+  @doc("Optional suite identifier (at most one suite).")
+  suite_id?: uuid;
+
+  @doc("Server-assigned case code (immutable).")
+  code: string;
+
+  @doc("Case title.")
+  title: string;
+
+  @doc("Optional description.")
+  description: string;
+
+  @doc("Optional preconditions.")
+  preconditions: string;
+
+  @doc("Ordered steps; order is preserved exactly.")
+  steps: TestStep[];
+
+  @doc("Overall expected result.")
+  expected_result: string;
+
+  @doc("Priority.")
+  priority: TestCasePriority;
+
+  @doc("Lifecycle status.")
+  status: TestCaseStatus;
+
+  @doc("Optional automation key (unique per project when set).")
+  automation_key?: string;
+
+  @doc("Normalized tags.")
+  tags: string[];
+
+  @doc("Current revision / optimistic concurrency version.")
+  version: int32;
+
+  @doc("Creation timestamp.")
+  created_at: utcDateTime;
+
+  @doc("Creating actor.")
+  created_by: string;
+
+  @doc("Last update timestamp.")
+  updated_at: utcDateTime;
+
+  @doc("Last updating actor.")
+  updated_by: string;
+
+  @doc("Soft-delete timestamp when present.")
+  deleted_at?: utcDateTime;
+
+  @doc("Soft-delete actor when present.")
+  deleted_by?: string;
+}
+
+@doc("Append-only test case revision snapshot.")
+model TestCaseRevision {
+  @doc("Revision identifier.")
+  id: uuid;
+
+  @doc("Owning test case identifier.")
+  test_case_id: uuid;
+
+  @doc("Monotonic revision number.")
+  revision: int32;
+
+  @doc("JSON snapshot of the case at this revision.")
+  snapshot: Record<unknown>;
+
+  @doc("When the revision was recorded.")
+  changed_at: utcDateTime;
+
+  @doc("Actor who produced the revision.")
+  changed_by: string;
+
+  @doc("Optional change reason.")
+  change_reason: string;
+}

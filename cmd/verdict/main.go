@@ -62,7 +62,8 @@ func main() {
 	}
 
 	authSvc := &service.AuthService{Store: store}
-	public := &server.PublicAPI{DB: store, Auth: authSvc}
+	catalogSvc := &service.CatalogService{Store: store}
+	public := &server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc}
 	operator := &server.OperatorAPI{Auth: authSvc}
 
 	addr := envOr("VERDICT_HTTP_ADDR", ":8080")
