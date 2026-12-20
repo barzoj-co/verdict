@@ -545,6 +545,102 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 			t.Fatalf("If-Match stale: %d %s", staleHeader.Code, staleHeader.Body.String())
 		}
 
+		// Real concurrent PATCH CAS race: two clients share the same version;
+		// exactly one must win (200 + version bump), the other must get 409.
+		raceCase := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "CAS race seed",
+		})
+		if raceCase.Code != http.StatusCreated {
+			t.Fatalf("cas race seed: %d %s", raceCase.Code, raceCase.Body.String())
+		}
+		var raceSeed struct {
+			Code    string `json:"code"`
+			Version int    `json:"version"`
+		}
+		mustDecode(t, raceCase.Body, &raceSeed)
+		const racers = 2
+		type raceResult struct {
+			code int
+			body []byte
+		}
+		results := make([]raceResult, racers)
+		var raceWG sync.WaitGroup
+		raceWG.Add(racers)
+		startBarrier := make(chan struct{})
+		for i := 0; i < racers; i++ {
+			i := i
+			go func() {
+				defer raceWG.Done()
+				<-startBarrier
+				title := fmt.Sprintf("CAS winner-%d", i)
+				rec := mustJSON(t, mux, http.MethodPatch, "/v1/test-cases/"+raceSeed.Code, rwTok.Secret, map[string]any{
+					"version": raceSeed.Version, "title": title,
+				})
+				results[i] = raceResult{code: rec.Code, body: append([]byte(nil), rec.Body.Bytes()...)}
+			}()
+		}
+		close(startBarrier)
+		raceWG.Wait()
+
+		var winners, conflicts int
+		var winningTitle string
+		var winningVersion int
+		for i, r := range results {
+			switch r.code {
+			case http.StatusOK:
+				winners++
+				var okBody struct {
+					Version int    `json:"version"`
+					Title   string `json:"title"`
+				}
+				if err := json.Unmarshal(r.body, &okBody); err != nil {
+					t.Fatalf("cas winner decode %d: %v body=%s", i, err, r.body)
+				}
+				if okBody.Version != raceSeed.Version+1 {
+					t.Fatalf("cas winner version: got %d want %d", okBody.Version, raceSeed.Version+1)
+				}
+				if okBody.Title != fmt.Sprintf("CAS winner-%d", i) {
+					t.Fatalf("cas winner title: got %q", okBody.Title)
+				}
+				winningTitle = okBody.Title
+				winningVersion = okBody.Version
+			case http.StatusConflict:
+				conflicts++
+				var problem struct {
+					Type   string  `json:"type"`
+					Title  string  `json:"title"`
+					Status int     `json:"status"`
+					Detail *string `json:"detail"`
+				}
+				if err := json.Unmarshal(r.body, &problem); err != nil {
+					t.Fatalf("cas conflict ProblemDetails decode %d: %v body=%s", i, err, r.body)
+				}
+				if problem.Status != http.StatusConflict {
+					t.Fatalf("cas conflict status field: got %d", problem.Status)
+				}
+				if problem.Title == "" {
+					t.Fatalf("cas conflict missing title: %s", r.body)
+				}
+			default:
+				t.Fatalf("cas race unexpected status %d: %s", r.code, r.body)
+			}
+		}
+		if winners != 1 || conflicts != 1 {
+			t.Fatalf("cas race outcomes: winners=%d conflicts=%d results=%+v", winners, conflicts, results)
+		}
+		final := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+raceSeed.Code, roTok.Secret, nil)
+		if final.Code != http.StatusOK {
+			t.Fatalf("cas final get: %d %s", final.Code, final.Body.String())
+		}
+		var finalBody struct {
+			Version int    `json:"version"`
+			Title   string `json:"title"`
+		}
+		mustDecode(t, final.Body, &finalBody)
+		if finalBody.Version != winningVersion || finalBody.Title != winningTitle {
+			t.Fatalf("cas final state lost update: got %+v want version=%d title=%q", finalBody, winningVersion, winningTitle)
+		}
+
 		revs := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+caseBody.Code+"/revisions", roTok.Secret, nil)
 		if revs.Code != http.StatusOK {
 			t.Fatalf("revisions: %d %s", revs.Code, revs.Body.String())

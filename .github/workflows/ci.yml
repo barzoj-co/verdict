@@ -81,6 +81,15 @@ jobs:
           cache-dependency-path: api/package-lock.json
       - name: Generate
         run: make generate
+      - name: gofmt
+        run: |
+          # gen/ is gitignored; only fail on tracked Go sources.
+          unformatted="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt -l found unformatted Go files:" >&2
+            printf '%s\n' "$unformatted" >&2
+            exit 1
+          fi
       - name: go vet
         run: go vet ./...
       - name: go test -race + coverage
