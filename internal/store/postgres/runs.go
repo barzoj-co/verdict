@@ -356,7 +356,7 @@ func (s *Store) ListTestRuns(ctx context.Context, tenantID, projectID uuid.UUID,
 		args := []any{projectID, p.Branch, p.Source, p.Status}
 		filter := `
 			FROM test_runs tr
-			JOIN projects p ON p.tenant_id = tr.tenant_id AND p.id = tr.project_id
+			JOIN projects p ON p.tenant_id = tr.tenant_id AND p.id = tr.project_id AND p.deleted_at IS NULL
 			WHERE tr.project_id = $1
 			  AND tr.deleted_at IS NULL
 			  AND ($2 = '' OR tr.git_branch = $2)
@@ -419,9 +419,15 @@ func (s *Store) FinishTestRun(ctx context.Context, tenantID, runID uuid.UUID, ac
 	var out TestRun
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `
-			UPDATE test_runs
-			SET status = 'finished', finished_at = COALESCE(finished_at, now())
-			WHERE id = $1 AND deleted_at IS NULL`, runID)
+			UPDATE test_runs tr
+			SET status = 'finished', finished_at = COALESCE(tr.finished_at, now())
+			FROM projects p
+			WHERE tr.id = $1
+			  AND tr.deleted_at IS NULL
+			  AND tr.status IN ('running', 'finished')
+			  AND p.tenant_id = tr.tenant_id
+			  AND p.id = tr.project_id
+			  AND p.deleted_at IS NULL`, runID)
 		if err != nil {
 			return err
 		}
@@ -449,15 +455,8 @@ func (s *Store) SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID
 	}
 	var out []TestResult
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(
-				SELECT 1 FROM test_runs WHERE id = $1 AND deleted_at IS NULL
-			)`, runID).Scan(&exists); err != nil {
+		if err := requireLiveRun(ctx, tx, runID); err != nil {
 			return err
-		}
-		if !exists {
-			return ErrNotFound
 		}
 		// Serialize supersession for the run.
 		if _, err := tx.Exec(ctx, `SELECT id FROM test_runs WHERE id = $1 FOR UPDATE`, runID); err != nil {
@@ -557,6 +556,15 @@ func (s *Store) SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID
 				CreatedAt:    createdAt,
 			})
 		}
+		// A later item in the same batch may supersede an earlier revision;
+		// reload flags so the response matches the committed current set.
+		for i := range out {
+			if err := tx.QueryRow(ctx, `
+				SELECT is_current, superseded_by FROM test_results WHERE id = $1`, out[i].ID,
+			).Scan(&out[i].IsCurrent, &out[i].SupersededBy); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrOutsideSnapshot) || errors.Is(err, ErrInvalidResultStatus) || errors.Is(err, ErrInvalidRef) {
@@ -608,13 +616,8 @@ func (s *Store) ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, 
 	var out []TestResult
 	var next string
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM test_runs WHERE id = $1 AND deleted_at IS NULL)`, runID).Scan(&exists); err != nil {
+		if err := requireLiveRun(ctx, tx, runID); err != nil {
 			return err
-		}
-		if !exists {
-			return ErrNotFound
 		}
 		args := []any{runID, p.IncludeSuperseded}
 		filter := `
@@ -688,7 +691,7 @@ func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out 
 		       tr.name, tr.source, tr.status, tr.git_branch, tr.git_sha, tr.release, tr.ci_url,
 		       tr.started_at, tr.finished_at, tr.created_by
 		FROM test_runs tr
-		JOIN projects p ON p.tenant_id = tr.tenant_id AND p.id = tr.project_id
+		JOIN projects p ON p.tenant_id = tr.tenant_id AND p.id = tr.project_id AND p.deleted_at IS NULL
 		WHERE tr.id = $1 AND tr.deleted_at IS NULL`, runID).Scan(
 		&out.ID, &out.ProjectID, &out.ProjectKey, &suiteID, &out.ScopeKind, &filter,
 		&out.Name, &out.Source, &out.Status, &out.Branch, &out.CommitSHA, &out.Release, &out.PipelineURL,
@@ -714,10 +717,14 @@ func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out 
 	out.Summary.Expected = expected
 
 	rows, err := tx.Query(ctx, `
-		SELECT status, count(*)::int
-		FROM test_results
-		WHERE run_id = $1 AND is_current
-		GROUP BY status`, runID)
+		SELECT trs.status, count(*)::int
+		FROM test_results trs
+		JOIN test_run_expected_cases exp
+		  ON exp.tenant_id = trs.tenant_id
+		 AND exp.run_id = trs.run_id
+		 AND exp.test_case_id = trs.test_case_id
+		WHERE trs.run_id = $1 AND trs.is_current
+		GROUP BY trs.status`, runID)
 	if err != nil {
 		return err
 	}
@@ -749,6 +756,25 @@ func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out 
 	out.Summary.Untested = expected - tested
 	if out.Summary.Untested < 0 {
 		out.Summary.Untested = 0
+	}
+	return nil
+}
+
+func requireLiveRun(ctx context.Context, tx pgx.Tx, runID uuid.UUID) error {
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM test_runs tr
+			JOIN projects p ON p.tenant_id = tr.tenant_id AND p.id = tr.project_id
+			WHERE tr.id = $1
+			  AND tr.deleted_at IS NULL
+			  AND p.deleted_at IS NULL
+		)`, runID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
 	}
 	return nil
 }

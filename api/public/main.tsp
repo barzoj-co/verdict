@@ -1009,10 +1009,10 @@ model CreateTestRunRequest {
   @doc("Optional suite UUID or TS-<KEY>-<n> code; freezes that suite and all descendant suites' active cases.")
   suite_ref?: string;
 
-  @doc("Optional explicit case UUID list (same project, active, not deleted). Cross-project/tenant/missing → 400/404.")
+  @doc("Optional explicit case UUID list (same project, active, not deleted). Empty list → 400. Cross-project/tenant/missing → 400/404.")
   case_ids?: uuid[];
 
-  @doc("Optional filter (tags and/or status) over active cases in the project.")
+  @doc("Optional filter (tags and/or status) over active cases in the project. Empty filter object → 400.")
   filter?: TestRunScopeFilter;
 
   @doc("Optional git branch.")

@@ -136,6 +136,25 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 		t.Fatalf("restricted coverage: %#v err=%v", restricted, err)
 	}
 
+	branch := "main"
+	run, err := store.CreateTestRun(ctx, tenantID, postgres.CreateTestRunInput{
+		ProjectID: proj.ID, ScopeKind: "cases", CaseIDs: []uuid.UUID{tc.ID}, Name: "cov-error", Source: "manual", Branch: &branch,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SubmitTestResults(ctx, tenantID, run.ID, []postgres.SubmitTestResultInput{{
+		CaseID: &tc.ID, Status: "error", Reporter: "agent", Actor: actor, ActorType: actorType,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	errCov, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
+		IssueKey: "BCKND-426", Provider: "jira", Branch: branch,
+	})
+	if err != nil || len(errCov.Cases) != 1 || errCov.Cases[0].LatestStatus != "error" || errCov.Summary.Error != 1 || errCov.Summary.NotRun != 0 {
+		t.Fatalf("coverage error: %#v err=%v", errCov, err)
+	}
+
 	if err := store.DeleteIssueLink(ctx, tenantID, tc.Code, uuid.New(), actor, actorType); err == nil {
 		t.Fatal("expected not found for missing link")
 	}

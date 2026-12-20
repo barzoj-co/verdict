@@ -29,9 +29,11 @@ func (a *PublicAPI) CreateTestRun(ctx context.Context, request publicapi.CreateT
 		PipelineURL: request.Body.PipelineUrl,
 	}
 	if request.Body.CaseIds != nil {
+		in.CaseIDsSet = true
 		in.CaseIDs = append(in.CaseIDs, (*request.Body.CaseIds)...)
 	}
 	if request.Body.Filter != nil {
+		in.FilterSet = true
 		if request.Body.Filter.Status != nil {
 			st := string(*request.Body.Filter.Status)
 			in.FilterStatus = &st

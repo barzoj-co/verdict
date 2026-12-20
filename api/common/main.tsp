@@ -361,6 +361,7 @@ union CoverageResultStatus {
   blocked: "blocked",
   skipped: "skipped",
   retest: "retest",
+  error: "error",
   notRun: "not-run",
 }
 
@@ -416,6 +417,9 @@ model IssueCoverageSummary {
 
   @doc("Cases whose latest status is retest.")
   retest: int32;
+
+  @doc("Cases whose latest status is error.")
+  error: int32;
 
   @doc("Cases with no matching result on the requested branch.")
   not_run: int32;

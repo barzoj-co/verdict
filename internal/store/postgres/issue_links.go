@@ -74,6 +74,7 @@ type IssueCoverageSummary struct {
 	Blocked    int
 	Skipped    int
 	Retest     int
+	Error      int
 	NotRun     int
 }
 
@@ -403,6 +404,8 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 				out.Summary.Skipped++
 			case "retest":
 				out.Summary.Retest++
+			case "error":
+				out.Summary.Error++
 			case "not-run":
 				out.Summary.NotRun++
 			default:

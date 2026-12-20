@@ -1,8 +1,10 @@
 -- T-06 / REQ-RUN-001..007: evolve test_runs / test_results for unified run API.
 -- Forward-only: do not edit 001..010.
--- Keeps FORCE RLS. test_run_expected_cases stays append-only (SELECT/INSERT).
--- test_results gains UPDATE so the app can flip is_current/superseded_by on
--- resubmit (content columns of prior rows are never overwritten; no DELETE).
+-- FORCE RLS + policies TO verdict_app hide rows from the table owner.
+-- Disable RLS for backfill UPDATEs, then restore FORCE RLS.
+-- test_run_expected_cases stays append-only (SELECT/INSERT).
+-- test_results gains column UPDATE on is_current/superseded_by only
+-- (content of prior revision rows is never overwritten; no DELETE).
 
 -- ---------------------------------------------------------------------------
 -- test_runs: nullable suite scope, running/finished lifecycle, release metadata
@@ -16,12 +18,6 @@ ALTER TABLE test_runs
   ADD COLUMN IF NOT EXISTS scope_kind TEXT NOT NULL DEFAULT 'suite',
   ADD COLUMN IF NOT EXISTS scope_filter JSONB NOT NULL DEFAULT '{}'::jsonb,
   ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
-
-UPDATE test_runs SET started_at = created_at WHERE started_at IS NULL;
-
-ALTER TABLE test_runs
-  ALTER COLUMN started_at SET DEFAULT now(),
-  ALTER COLUMN started_at SET NOT NULL;
 
 -- Rename completed_at → finished_at (API field name).
 DO $$
@@ -40,22 +36,37 @@ END $$;
 ALTER TABLE test_runs
   DROP CONSTRAINT IF EXISTS test_runs_status_check;
 
+ALTER TABLE test_runs
+  DROP CONSTRAINT IF EXISTS test_runs_source_check;
+
+ALTER TABLE test_runs DISABLE ROW LEVEL SECURITY;
+
+UPDATE test_runs SET started_at = created_at WHERE started_at IS NULL;
 UPDATE test_runs SET status = 'running' WHERE status = 'open';
-UPDATE test_runs SET status = 'finished' WHERE status = 'completed';
+UPDATE test_runs SET status = 'finished' WHERE status IN ('completed', 'cancelled');
+UPDATE test_runs
+SET finished_at = COALESCE(finished_at, created_at)
+WHERE status = 'finished' AND finished_at IS NULL;
+-- T-06 public contract is manual|ci; rewrite leftover T-01 mixed runs to ci.
+UPDATE test_runs SET source = 'ci' WHERE source = 'mixed';
+
+ALTER TABLE test_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE test_runs FORCE ROW LEVEL SECURITY;
+
+ALTER TABLE test_runs
+  ALTER COLUMN started_at SET DEFAULT now(),
+  ALTER COLUMN started_at SET NOT NULL;
 
 ALTER TABLE test_runs
   ALTER COLUMN status SET DEFAULT 'running';
 
 ALTER TABLE test_runs
   ADD CONSTRAINT test_runs_status_check
-  CHECK (status IN ('running', 'finished', 'cancelled'));
-
-ALTER TABLE test_runs
-  DROP CONSTRAINT IF EXISTS test_runs_source_check;
+  CHECK (status IN ('running', 'finished'));
 
 ALTER TABLE test_runs
   ADD CONSTRAINT test_runs_source_check
-  CHECK (source IN ('manual', 'ci', 'mixed'));
+  CHECK (source IN ('manual', 'ci'));
 
 ALTER TABLE test_runs
   DROP CONSTRAINT IF EXISTS test_runs_scope_kind_check;
@@ -85,11 +96,6 @@ ALTER TABLE test_results
   ADD COLUMN IF NOT EXISTS artifact_url TEXT,
   ADD COLUMN IF NOT EXISTS step_results JSONB NOT NULL DEFAULT '[]'::jsonb;
 
-UPDATE test_results
-SET notes = COALESCE(notes, NULLIF(message, '')),
-    error_message = COALESCE(error_message, NULLIF(stack_trace, ''))
-WHERE notes IS NULL OR error_message IS NULL;
-
 ALTER TABLE test_results
   DROP CONSTRAINT IF EXISTS test_results_status_check;
 
@@ -103,6 +109,38 @@ ALTER TABLE test_results
 ALTER TABLE test_results
   ADD CONSTRAINT test_results_reporter_check
   CHECK (reporter IN ('human', 'agent', 'ci'));
+
+ALTER TABLE test_results DISABLE ROW LEVEL SECURITY;
+
+UPDATE test_results
+SET notes = COALESCE(notes, NULLIF(message, '')),
+    error_message = COALESCE(error_message, NULLIF(stack_trace, ''))
+WHERE notes IS NULL OR error_message IS NULL;
+
+-- T-01 allowed multiple result rows per (run, case). Keep the newest as current
+-- and mark older rows superseded so the partial unique index can be created.
+WITH ranked AS (
+  SELECT tenant_id, id,
+         ROW_NUMBER() OVER (
+           PARTITION BY tenant_id, run_id, test_case_id
+           ORDER BY created_at DESC, id DESC
+         ) AS rn,
+         FIRST_VALUE(id) OVER (
+           PARTITION BY tenant_id, run_id, test_case_id
+           ORDER BY created_at DESC, id DESC
+         ) AS newest_id
+  FROM test_results
+)
+UPDATE test_results AS tr
+SET is_current = false,
+    superseded_by = ranked.newest_id
+FROM ranked
+WHERE tr.tenant_id = ranked.tenant_id
+  AND tr.id = ranked.id
+  AND ranked.rn > 1;
+
+ALTER TABLE test_results ENABLE ROW LEVEL SECURITY;
+ALTER TABLE test_results FORCE ROW LEVEL SECURITY;
 
 CREATE UNIQUE INDEX IF NOT EXISTS test_results_current_uidx
   ON test_results (tenant_id, run_id, test_case_id)
@@ -121,10 +159,10 @@ ALTER TABLE test_results
 DROP TRIGGER IF EXISTS test_results_mark_superseded_trg ON test_results;
 DROP FUNCTION IF EXISTS test_results_mark_superseded();
 
--- Grant UPDATE so the app can flip is_current/superseded_by (never DELETE; never
--- overwrite status/notes of prior revision rows).
+-- Column-level UPDATE so the app can flip is_current/superseded_by only.
 REVOKE ALL ON TABLE test_results FROM PUBLIC, verdict_app;
-GRANT SELECT, INSERT, UPDATE ON TABLE test_results TO verdict_app;
+GRANT SELECT, INSERT ON TABLE test_results TO verdict_app;
+GRANT UPDATE (is_current, superseded_by) ON TABLE test_results TO verdict_app;
 REVOKE DELETE ON TABLE test_results FROM verdict_app;
 
 REVOKE DELETE ON TABLE test_runs FROM verdict_app;

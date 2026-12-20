@@ -312,6 +312,21 @@ func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
 	denyUpdate("test_case_revisions", `UPDATE test_case_revisions SET change_reason = 'tampered' WHERE id = $1`, fixture.revisionA)
 	denyUpdate("test_run_expected_cases", `UPDATE test_run_expected_cases SET test_case_code = 'X' WHERE run_id = $1`, fixture.runA)
 	denyUpdate("ci_ingests", `UPDATE ci_ingests SET matched_count = 99 WHERE id = $1`, fixture.ingestA)
+	denyUpdate("test_results_status", `UPDATE test_results SET status = 'passed' WHERE id = $1`, fixture.resultA)
+
+	tx, err := store.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, fixture.tenantA.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE test_results SET is_current = false WHERE id = $1`, fixture.resultA); err != nil {
+		t.Fatalf("is_current flip should be allowed: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, table := range appendOnlyTables {
 		_ = table // enumerated above; keep list for documentation parity with mutableDomainTables

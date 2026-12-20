@@ -151,4 +151,46 @@ func TestCreateRunFrozenSubtreeAndResults(t *testing.T) {
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("batch atomicity: %#v err=%v", empty, err)
 	}
+
+	dupRun, err := store.CreateTestRun(ctx, tenantID, postgres.CreateTestRunInput{
+		ProjectID: proj.ID, ScopeKind: "cases", CaseIDs: []uuid.UUID{c1.ID}, Name: "dup-batch", Source: "manual",
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup, err := store.SubmitTestResults(ctx, tenantID, dupRun.ID, []postgres.SubmitTestResultInput{
+		{CaseID: &c1.ID, Status: "failed", Reporter: "agent", Actor: actor, ActorType: actorType},
+		{CaseID: &c1.ID, Status: "passed", Reporter: "agent", Actor: actor, ActorType: actorType},
+	})
+	if err != nil || len(dup) != 2 {
+		t.Fatalf("dup batch: %#v err=%v", dup, err)
+	}
+	if dup[0].IsCurrent || dup[0].SupersededBy == nil || *dup[0].SupersededBy != dup[1].ID || !dup[1].IsCurrent {
+		t.Fatalf("dup batch flags: %#v", dup)
+	}
+
+	branch := "main"
+	errRun, err := store.CreateTestRun(ctx, tenantID, postgres.CreateTestRunInput{
+		ProjectID: proj.ID, ScopeKind: "cases", CaseIDs: []uuid.UUID{c1.ID}, Name: "err-run", Source: "manual", Branch: &branch,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SubmitTestResults(ctx, tenantID, errRun.ID, []postgres.SubmitTestResultInput{{
+		CaseID: &c1.ID, Status: "error", Reporter: "agent", Actor: actor, ActorType: actorType,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.DeleteProject(ctx, tenantID, proj.ID, actor, actorType); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.GetTestRun(ctx, tenantID, run.ID); !errors.Is(err, postgres.ErrNotFound) {
+		t.Fatalf("deleted project get: %v", err)
+	}
+	if _, err := store.SubmitTestResults(ctx, tenantID, run.ID, []postgres.SubmitTestResultInput{{
+		CaseID: &c1.ID, Status: "passed", Reporter: "agent", Actor: actor, ActorType: actorType,
+	}}); !errors.Is(err, postgres.ErrNotFound) {
+		t.Fatalf("deleted project submit: %v", err)
+	}
 }

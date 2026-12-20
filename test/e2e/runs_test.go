@@ -487,6 +487,83 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 			t.Fatalf("project scope payload: %+v", body)
 		}
 	})
+
+	t.Run("empty_scope_selectors_rejected", func(t *testing.T) {
+		emptyCases := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/runs", rwTok.Secret, map[string]any{
+			"name": "empty-cases", "source": "manual", "case_ids": []string{},
+		})
+		if emptyCases.Code != http.StatusBadRequest {
+			t.Fatalf("empty case_ids: got %d %s", emptyCases.Code, emptyCases.Body.String())
+		}
+		emptyFilter := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/runs", rwTok.Secret, map[string]any{
+			"name": "empty-filter", "source": "manual", "filter": map[string]any{},
+		})
+		if emptyFilter.Code != http.StatusBadRequest {
+			t.Fatalf("empty filter: got %d %s", emptyFilter.Code, emptyFilter.Body.String())
+		}
+	})
+
+	t.Run("duplicate_batch_items_report_current_flags", func(t *testing.T) {
+		run := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
+			"name": "dup-batch", "source": "manual", "case_ids": []string{caseRoot.ID},
+		})
+		batch := mustJSON(t, mux, http.MethodPost, "/v1/runs/"+run.ID+"/results/batch", rwTok.Secret, map[string]any{
+			"items": []map[string]any{
+				{"case_id": caseRoot.ID, "status": "failed"},
+				{"case_id": caseRoot.ID, "status": "passed"},
+			},
+		})
+		if batch.Code != http.StatusCreated {
+			t.Fatalf("dup batch: %d %s", batch.Code, batch.Body.String())
+		}
+		var page struct {
+			Items []struct {
+				ID           string  `json:"id"`
+				IsCurrent    bool    `json:"is_current"`
+				SupersededBy *string `json:"superseded_by"`
+				Status       string  `json:"status"`
+			} `json:"items"`
+		}
+		mustDecode(t, batch.Body, &page)
+		if len(page.Items) != 2 {
+			t.Fatalf("dup batch items: %+v", page.Items)
+		}
+		if page.Items[0].IsCurrent || page.Items[0].SupersededBy == nil || *page.Items[0].SupersededBy != page.Items[1].ID {
+			t.Fatalf("first revision flags: %+v", page.Items[0])
+		}
+		if !page.Items[1].IsCurrent || page.Items[1].Status != "passed" {
+			t.Fatalf("second revision flags: %+v", page.Items[1])
+		}
+	})
+
+	t.Run("deleted_project_runs_are_404", func(t *testing.T) {
+		mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{"key": "GONE", "name": "Gone"})
+		goneCase := mustCreateCase(t, mux, rwTok.Secret, "GONE", map[string]any{
+			"title": "Gone case", "status": "active",
+		})
+		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/GONE/runs", rwTok.Secret, map[string]any{
+			"name": "gone-run", "source": "manual", "case_ids": []string{goneCase.ID},
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create gone run: %d %s", rec.Code, rec.Body.String())
+		}
+		var run runDTO
+		mustDecode(t, rec.Body, &run)
+		del := mustJSON(t, mux, http.MethodDelete, "/v1/projects/GONE", adminA.Secret, nil)
+		if del.Code != http.StatusNoContent {
+			t.Fatalf("delete project: %d %s", del.Code, del.Body.String())
+		}
+		got := mustJSON(t, mux, http.MethodGet, "/v1/runs/"+run.ID, roTok.Secret, nil)
+		if got.Code != http.StatusNotFound {
+			t.Fatalf("deleted project get run: got %d %s", got.Code, got.Body.String())
+		}
+		submit := mustJSON(t, mux, http.MethodPost, "/v1/runs/"+run.ID+"/results", rwTok.Secret, map[string]any{
+			"case_id": goneCase.ID, "status": "passed",
+		})
+		if submit.Code != http.StatusNotFound {
+			t.Fatalf("deleted project submit: got %d %s", submit.Code, submit.Body.String())
+		}
+	})
 }
 
 type runDTO struct {

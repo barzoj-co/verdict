@@ -173,6 +173,7 @@ func mapIssueCoverage(c postgres.IssueCoverage) publicapi.VerdictCommonIssueCove
 			Blocked:    int32(c.Summary.Blocked),    // #nosec G115 -- coverage counts stay within int32
 			Skipped:    int32(c.Summary.Skipped),    // #nosec G115 -- coverage counts stay within int32
 			Retest:     int32(c.Summary.Retest),     // #nosec G115 -- coverage counts stay within int32
+			Error:      int32(c.Summary.Error),      // #nosec G115 -- coverage counts stay within int32
 			NotRun:     int32(c.Summary.NotRun),     // #nosec G115 -- coverage counts stay within int32
 		},
 	}

@@ -170,6 +170,16 @@ func TestRunServiceScopesAndReporter(t *testing.T) {
 	}); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("multi scope: %v", err)
 	}
+	if _, err := svc.CreateTestRun(ctx, rw, "TMS", service.CreateTestRunInput{
+		Name: "empty-cases", Source: "manual", CaseIDsSet: true,
+	}); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("empty case_ids: %v", err)
+	}
+	if _, err := svc.CreateTestRun(ctx, rw, "TMS", service.CreateTestRunInput{
+		Name: "empty-filter", Source: "manual", FilterSet: true,
+	}); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("empty filter: %v", err)
+	}
 }
 
 func TestRunServiceFinishAndList(t *testing.T) {

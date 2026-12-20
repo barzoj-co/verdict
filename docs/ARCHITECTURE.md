@@ -95,7 +95,7 @@ Bare `issue_key` resolution within the caller's visible scope:
 - multiple providers → `409` with sorted `candidate_providers`
 - no active links → `200` with empty `cases` and zeroed summary counts
 
-Per linked case, `latest_status` is taken from `test_results` joined to non-deleted `test_runs` on the requested branch (default: `main` or `master`), or `"not-run"` when absent. A case linked to the same issue under multiple `ac_id` values appears once. Optional `last_n_statuses` are the most recent N results newest-first, including the latest. Summary counts: `total_cases`, `passed`, `failed`, `blocked`, `skipped`, `retest`, `not_run`.
+Per linked case, `latest_status` is taken from current (`is_current`) `test_results` joined to non-deleted `test_runs` on the requested branch (default: `main` or `master`), or `"not-run"` when absent. A case linked to the same issue under multiple `ac_id` values appears once. Optional `last_n_statuses` are the most recent N current results newest-first, including the latest. Summary counts: `total_cases`, `passed`, `failed`, `blocked`, `skipped`, `retest`, `error`, `not_run`.
 
 ### Provider adapters (`REQ-ISS-004`, `REQ-ISS-005`)
 
@@ -116,11 +116,11 @@ Per linked case, `latest_status` is taken from `test_results` joined to non-dele
 Scope (exactly one form):
 
 - `suite_ref` — suite and all descendant suites via recursive CTE (`scope_kind=suite`)
-- `case_ids` — explicit UUID list in the same project (`scope_kind=cases`); missing/other-project/other-tenant/deleted/non-active → `404`
-- `filter` — tags (and optional `status=active`) over the project (`scope_kind=filter`)
+- `case_ids` — explicit UUID list in the same project (`scope_kind=cases`); empty list → `400`; missing/other-project/other-tenant/deleted/non-active → `404`
+- `filter` — tags (and optional `status=active`) over the project (`scope_kind=filter`); empty filter (no tags and no status) → `400`
 - omit all of the above — whole project (`scope_kind=project`)
 
-Cases created or activated after creation are never added. Deprecating or soft-deleting a case after creation leaves it in that run's snapshot; a new run with the same scope excludes it.
+Cases created or activated after creation are never added. Deprecating or soft-deleting a case after creation leaves it in that run's snapshot; a new run with the same scope excludes it. Runs whose project is soft-deleted are `404` on get/list/finish/result endpoints.
 
 Run fields: `name`, `source` (`manual`|`ci`), `status` (`running`|`finished`), optional `branch` / `commit_sha` / `release` / `pipeline_url` (stored as `git_branch` / `git_sha` / `release` / `ci_url`), `started_at`, `finished_at`, plus summary counts.
 
@@ -139,7 +139,7 @@ Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current
 
 ### Completion & reads (`REQ-RUN-007`)
 
-- `PATCH /v1/runs/{runId}` with `status=finished` sets `finished_at`; late results remain accepted, audited, and reflected in summary counts (`expected`, `passed`, `failed`, `skipped`, `blocked`, `error`, `untested`)
+- `PATCH /v1/runs/{runId}` with `status=finished` sets `finished_at`; late results remain accepted, audited, and reflected in summary counts (`expected`, `passed`, `failed`, `skipped`, `blocked`, `error`, `untested`). Summary counts only current results whose case is in the frozen snapshot.
 - `GET /v1/runs/{runId}` returns the run with summary
 - `GET /v1/projects/{projectKey}/runs` supports `branch` / `source` / `status` filters and cursor pagination
 - `GET /v1/runs/{runId}/results` returns current revisions by default; `include_superseded=true` returns full history
@@ -203,9 +203,9 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `test_case_revisions` — append-only JSON snapshots
 - `issue_links` — tracker-agnostic links (`provider`, `external_key`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migration `009`); trigram index on active `external_key` (migration `010`)
 - `test_suites` — trigram indexes on `code`/`name` (migration `010`)
-- `test_runs` — unified runs (`source` manual|ci|mixed; `status` running|finished|cancelled; nullable `suite_id`; `scope_kind` / `scope_filter`; `started_at` / `finished_at`; migration `011`)
+- `test_runs` — unified runs (`source` manual|ci; `status` running|finished; nullable `suite_id`; `scope_kind` / `scope_filter`; `started_at` / `finished_at`; migration `011`). Migration `011` disables FORCE RLS for backfill, rewrites legacy `open`/`completed`/`cancelled` to `running`/`finished` and leftover `mixed` source to `ci`, then restores FORCE RLS
 - `test_run_expected_cases` — append-only frozen snapshot (`SELECT`/`INSERT` only for `verdict_app`)
-- `test_results` — revision rows with `is_current` / `superseded_by` / `reporter` / richer payload fields; statuses include `error` (and legacy `retest` for coverage); `SELECT`/`INSERT`/`UPDATE` for `verdict_app` (no `DELETE`); supersession flips flags only (migration `011`); coverage reads filter `is_current`
+- `test_results` — revision rows with `is_current` / `superseded_by` / `reporter` / richer payload fields; statuses include `error` (and legacy `retest` for coverage); `SELECT`/`INSERT` and column `UPDATE` on `is_current`/`superseded_by` only for `verdict_app` (no `DELETE`); migration `011` collapses legacy duplicate rows per `(run, case)` to one current revision before the unique index; coverage reads filter `is_current`
 - `ci_ingests`, `unmapped_results` — present from T-01 (CI payload ingest not yet exposed as public CRUD)
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
 

@@ -35,6 +35,8 @@ type CreateTestRunInput struct {
 	Source       string
 	SuiteRef     *string
 	CaseIDs      []uuid.UUID
+	CaseIDsSet   bool
+	FilterSet    bool
 	FilterTags   []string
 	FilterStatus *string
 	Branch       *string
@@ -127,8 +129,8 @@ func (s *RunService) CreateTestRun(ctx context.Context, p *auth.Principal, proje
 
 	suiteRef := trimOpt(in.SuiteRef)
 	hasSuite := suiteRef != nil
-	hasCases := len(in.CaseIDs) > 0
-	hasFilter := len(in.FilterTags) > 0 || in.FilterStatus != nil
+	hasCases := in.CaseIDsSet || len(in.CaseIDs) > 0
+	hasFilter := in.FilterSet || len(in.FilterTags) > 0 || in.FilterStatus != nil
 	nScopes := 0
 	if hasSuite {
 		nScopes++
@@ -167,6 +169,9 @@ func (s *RunService) CreateTestRun(ctx context.Context, p *auth.Principal, proje
 		id := suite.ID
 		storeIn.SuiteID = &id
 	case hasCases:
+		if len(in.CaseIDs) == 0 {
+			return nil, fmt.Errorf("%w: case_ids must be non-empty", ErrInvalid)
+		}
 		storeIn.ScopeKind = "cases"
 		storeIn.CaseIDs = append([]uuid.UUID(nil), in.CaseIDs...)
 	case hasFilter:
@@ -184,6 +189,9 @@ func (s *RunService) CreateTestRun(ctx context.Context, p *auth.Principal, proje
 			}
 			storeIn.FilterStatus = st
 			filter["status"] = st
+		}
+		if len(tags) == 0 && storeIn.FilterStatus == "" {
+			return nil, fmt.Errorf("%w: filter requires tags or status", ErrInvalid)
 		}
 		storeIn.ScopeFilter = filter
 	default:
