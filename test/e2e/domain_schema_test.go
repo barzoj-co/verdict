@@ -402,13 +402,14 @@ func TestSingleAndMultiTenantModes(t *testing.T) {
 			if got != slug {
 				t.Fatalf("slug: got %q want %q", got, slug)
 			}
-			return nil
+			_, err := tx.Exec(ctx, `UPDATE tenants SET name = 'kept-name', status = 'suspended' WHERE id = $1`, store.DefaultTenant)
+			return err
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		// Re-open is idempotent.
+		// Re-open is idempotent and must not reset tenant state.
 		store2, err := postgres.Open(ctx, single)
 		if err != nil {
 			t.Fatal(err)
@@ -416,6 +417,19 @@ func TestSingleAndMultiTenantModes(t *testing.T) {
 		defer store2.Close()
 		if store2.DefaultTenant != want {
 			t.Fatalf("re-open DefaultTenant mismatch")
+		}
+		err = store2.WithTenant(ctx, store2.DefaultTenant, func(ctx context.Context, tx pgx.Tx) error {
+			var name, status string
+			if err := tx.QueryRow(ctx, `SELECT name, status FROM tenants WHERE id = $1`, store2.DefaultTenant).Scan(&name, &status); err != nil {
+				return err
+			}
+			if name != "kept-name" || status != "suspended" {
+				t.Fatalf("restart mutated tenant: name=%q status=%q", name, status)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	})
 

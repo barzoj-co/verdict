@@ -34,7 +34,8 @@ func DefaultTenantID(slug string) uuid.UUID {
 	return uuid.NewSHA1(uuid.NameSpaceOID, []byte("verdict.tenant."+slug))
 }
 
-// EnsureDefaultTenant upserts the configured single-tenant row using the app role.
+// EnsureDefaultTenant inserts the configured single-tenant row if missing.
+// Existing name, status, and tombstone columns are left unchanged on restart.
 // No-op when Mode != ModeSingle.
 func (s *Store) EnsureDefaultTenant(ctx context.Context, mode Mode, slug string) (uuid.UUID, error) {
 	if mode != ModeSingle {
@@ -53,12 +54,7 @@ func (s *Store) EnsureDefaultTenant(ctx context.Context, mode Mode, slug string)
 		_, err := tx.Exec(ctx, `
 			INSERT INTO tenants (id, slug, name, status)
 			VALUES ($1, $2, $3, 'active')
-			ON CONFLICT (id) DO UPDATE
-			SET slug = EXCLUDED.slug,
-			    name = EXCLUDED.name,
-			    status = 'active',
-			    deleted_at = NULL,
-			    deleted_by = NULL`,
+			ON CONFLICT (id) DO NOTHING`,
 			tenantID, slug, slug)
 		return err
 	})

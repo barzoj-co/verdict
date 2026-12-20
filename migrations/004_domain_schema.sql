@@ -1,20 +1,29 @@
 -- T-01: Multi-tenant domain schema, RLS, and append-only grants.
 -- Forward-only: evolves tenants/audit_log from 001 and adds catalog/run tables.
 -- Requires pg_trgm (created by EnsureRoles / EnsureExtensions before migrate).
+-- verdict_migrator is granted CREATE ON DATABASE so this trusted extension
+-- can be installed when the admin path already prepared privileges.
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- ---------------------------------------------------------------------------
 -- Evolve tenants (operator-managed registry)
 -- ---------------------------------------------------------------------------
+-- FORCE RLS + policies TO verdict_app hide rows from the table owner.
+-- Disable RLS for the duration of the backfill, then restore FORCE RLS.
 
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS slug TEXT;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active';
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS deleted_by TEXT;
 
+ALTER TABLE tenants DISABLE ROW LEVEL SECURITY;
+
 UPDATE tenants
 SET slug = 'tenant-' || replace(id::text, '-', '')
 WHERE slug IS NULL OR slug = '';
+
+ALTER TABLE tenants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE tenants FORCE ROW LEVEL SECURITY;
 
 ALTER TABLE tenants ALTER COLUMN slug SET NOT NULL;
 
@@ -41,6 +50,8 @@ CREATE UNIQUE INDEX tenants_slug_active_uidx
 
 ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS actor TEXT;
 
+ALTER TABLE audit_log DISABLE ROW LEVEL SECURITY;
+
 UPDATE audit_log
 SET actor = CASE
   WHEN actor IS NOT NULL AND actor <> '' THEN actor
@@ -56,6 +67,9 @@ ALTER TABLE audit_log DROP COLUMN IF EXISTS actor_id;
 
 ALTER TABLE audit_log DROP CONSTRAINT IF EXISTS audit_log_pkey;
 ALTER TABLE audit_log ADD PRIMARY KEY (tenant_id, id);
+
+ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log FORCE ROW LEVEL SECURITY;
 
 -- ---------------------------------------------------------------------------
 -- Domain tables

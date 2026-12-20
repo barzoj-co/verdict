@@ -74,6 +74,13 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 				return err
 			}
 		}
+		installed, err := pgTrgmInstalled(ctx, cfg.MigratorDSN)
+		if err != nil {
+			return err
+		}
+		if !installed && cfg.AdminDSN == "" {
+			return fmt.Errorf("postgres: pg_trgm is not installed; set VERDICT_ADMIN_DATABASE_URL so the extension can be created")
+		}
 		return Migrate(ctx, cfg.MigratorDSN)
 	}); err != nil {
 		return nil, err

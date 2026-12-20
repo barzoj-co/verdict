@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/barzoj-co/verdict/migrations"
 )
 
 func TestStoreOpenMigratePingTenant(t *testing.T) {
@@ -305,6 +307,27 @@ func TestOpenSingleTenantMode(t *testing.T) {
 		if got != slug {
 			t.Fatalf("slug: got %q want %q", got, slug)
 		}
+		_, err := tx.Exec(ctx, `UPDATE tenants SET name = 'kept-name', status = 'suspended' WHERE id = $1`, store.DefaultTenant)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	store, err = Open(ctx, single)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	err = store.WithTenant(ctx, store.DefaultTenant, func(ctx context.Context, tx pgx.Tx) error {
+		var name, status string
+		if err := tx.QueryRow(ctx, `SELECT name, status FROM tenants WHERE id = $1`, store.DefaultTenant).Scan(&name, &status); err != nil {
+			return err
+		}
+		if name != "kept-name" || status != "suspended" {
+			t.Fatalf("restart mutated tenant: name=%q status=%q", name, status)
+		}
 		return nil
 	})
 	if err != nil {
@@ -316,6 +339,116 @@ func TestOpenSingleTenantMode(t *testing.T) {
 	bad.DefaultTenantSlug = ""
 	if _, err := Open(ctx, bad); err == nil {
 		t.Fatal("expected Open to reject single mode without slug")
+	}
+}
+
+func TestMigrateDomainSchemaBackfillsLegacyRows(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	if err := EnsureRoles(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	dbName := "verdict_t01_" + uuid.NewString()[:8]
+	adminRoot, err := dsnWithDatabase(cfg.AdminDSN, "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootPool, err := pgxpool.New(ctx, adminRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rootPool.Close()
+	if _, err := rootPool.Exec(ctx, `CREATE DATABASE `+pgxQuoteIdent(dbName)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = rootPool.Exec(context.Background(), `DROP DATABASE IF EXISTS `+pgxQuoteIdent(dbName)+` WITH (FORCE)`)
+	})
+
+	adminDSN, err := dsnWithDatabase(cfg.AdminDSN, dbName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migratorDSN, err := dsnWithDatabase(cfg.MigratorDSN, dbName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adminPool, err := pgxpool.New(ctx, adminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+
+	if _, err := adminPool.Exec(ctx, `GRANT CONNECT, CREATE ON DATABASE `+pgxQuoteIdent(dbName)+` TO verdict_migrator`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminPool.Exec(ctx, `GRANT CONNECT ON DATABASE `+pgxQuoteIdent(dbName)+` TO verdict_app`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminPool.Exec(ctx, `GRANT CREATE, USAGE ON SCHEMA public TO verdict_migrator`); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"001_bootstrap.sql", "002_migrator_no_truncate.sql", "003_migrator_schema_owner.sql"} {
+		body, err := migrationsSQL(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := adminPool.Exec(ctx, body); err != nil {
+			t.Fatalf("apply %s: %v", name, err)
+		}
+	}
+
+	var tenantID uuid.UUID
+	if err := adminPool.QueryRow(ctx, `INSERT INTO tenants (name) VALUES ('legacy') RETURNING id`).Scan(&tenantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminPool.Exec(ctx, `
+		INSERT INTO audit_log (tenant_id, actor_type, actor_id, action, entity_type, entity_id)
+		VALUES ($1, 'operator', 'legacy', 'create', 'tenant', $2)`, tenantID, tenantID.String()); err != nil {
+		t.Fatal(err)
+	}
+
+	migratorPool, err := pgxpool.New(ctx, migratorDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer migratorPool.Close()
+
+	body, err := migrationsSQL("004_domain_schema.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migratorPool.Exec(ctx, body); err != nil {
+		t.Fatalf("apply 004 as migrator: %v", err)
+	}
+
+	var slug, actor string
+	if err := adminPool.QueryRow(ctx, `SELECT slug FROM tenants WHERE id = $1`, tenantID).Scan(&slug); err != nil {
+		t.Fatal(err)
+	}
+	if slug == "" {
+		t.Fatal("expected slug backfill")
+	}
+	if err := adminPool.QueryRow(ctx, `SELECT actor FROM audit_log WHERE tenant_id = $1`, tenantID).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	if actor != "operator:legacy" {
+		t.Fatalf("actor backfill: got %q", actor)
+	}
+}
+
+func TestPgTrgmInstalledInvalidDSN(t *testing.T) {
+	t.Parallel()
+	if _, err := pgTrgmInstalled(context.Background(), "postgres://127.0.0.1:1/nope?sslmode=disable"); err == nil {
+		t.Fatal("expected connection failure")
 	}
 }
 
@@ -364,4 +497,21 @@ func envOr(k, d string) string {
 		return v
 	}
 	return d
+}
+
+func dsnWithDatabase(dsn, dbName string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	u.Path = "/" + dbName
+	return u.String(), nil
+}
+
+func migrationsSQL(name string) (string, error) {
+	body, err := migrations.FS.ReadFile(name)
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
 }
