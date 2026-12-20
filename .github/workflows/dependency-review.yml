@@ -16,29 +16,5 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Probe dependency graph
-        id: probe
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          base="${{ github.event.pull_request.base.sha }}"
-          head="${{ github.event.pull_request.head.sha }}"
-          out="$(gh api "repos/${{ github.repository }}/dependency-graph/compare/${base}...${head}" 2>&1)"
-          status=$?
-          set -e
-          if [[ $status -ne 0 ]]; then
-            echo "$out"
-            if echo "$out" | grep -qiE 'not enabled|Resource not accessible|403|404|Dependency graph'; then
-              echo "available=false" >> "$GITHUB_OUTPUT"
-              echo "::warning::Dependency graph is not enabled for this repository. Enable it under Settings → Code security so Dependency Review can enforce. See ENG-CI-2."
-              exit 0
-            fi
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "::error::Unexpected dependency-graph probe failure"
-            exit 1
-          fi
-          echo "available=true" >> "$GITHUB_OUTPUT"
       - name: Dependency Review
-        if: steps.probe.outputs.available == 'true'
         uses: actions/dependency-review-action@da24556b548a50705dd671f47852072ea4c105d9 # v4.7.1

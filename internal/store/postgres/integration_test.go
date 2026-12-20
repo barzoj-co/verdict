@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -72,6 +73,46 @@ func TestOpenRequiresDSNs(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsSuperuserRuntimeDSN(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	bad := cfg
+	bad.AppDSN = cfg.AdminDSN
+	if _, err := Open(ctx, bad); err == nil {
+		t.Fatal("expected Open to reject a superuser runtime DSN")
+	}
+}
+
+func TestConcurrentOpen(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	errCh := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			store, err := Open(ctx, cfg)
+			if err == nil {
+				store.Close()
+			}
+			errCh <- err
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent Open: %v", err)
+		}
+	}
+}
+
 func TestHelpers(t *testing.T) {
 	t.Parallel()
 	if got := pgxQuoteIdent(`weird"name`); got != `"weird""name"` {
@@ -80,8 +121,98 @@ func TestHelpers(t *testing.T) {
 	if _, err := databaseName("postgres://localhost"); err == nil {
 		t.Fatal("expected error for missing db name")
 	}
+	if _, err := databaseName("://bad"); err == nil {
+		t.Fatal("expected parse error")
+	}
+	name, err := databaseName("postgres://localhost:5432/verdict?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if name != "verdict" {
+		t.Fatalf("name: %q", name)
+	}
 	if got := passwordFromDSN("not-a-url"); got != "" {
 		t.Fatalf("passwordFromDSN invalid: %q", got)
+	}
+	if got := passwordFromDSN("postgres://localhost/verdict"); got != "" {
+		t.Fatalf("passwordFromDSN missing user: %q", got)
+	}
+}
+
+func TestEnsureRolesSkipsWhenAppCannotCreate(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	appCfg := cfg
+	appCfg.AdminDSN = cfg.AppDSN
+	if err := EnsureRoles(ctx, appCfg); err != nil {
+		t.Fatalf("EnsureRoles as verdict_app after bootstrap: %v", err)
+	}
+}
+
+func TestWithTenantError(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	want := context.Canceled
+	err = store.WithTenant(ctx, "00000000-0000-0000-0000-000000000001", func(ctx context.Context, tx pgx.Tx) error {
+		return want
+	})
+	if err != want {
+		t.Fatalf("WithTenant error: got %v", err)
+	}
+}
+
+func TestOpenWithMigratorAdminAfterBootstrap(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	adminURL, err := url.Parse(cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminURL.User = url.UserPassword("verdict_migrator", cfg.MigratorPassword)
+	later := cfg
+	later.AdminDSN = adminURL.String()
+	store, err = Open(ctx, later)
+	if err != nil {
+		t.Fatalf("Open with migrator admin DSN: %v", err)
+	}
+	store.Close()
+}
+
+func TestMigrateInvalidDSN(t *testing.T) {
+	t.Parallel()
+	if err := Migrate(context.Background(), "postgres://127.0.0.1:1/nope?sslmode=disable"); err == nil {
+		t.Fatal("expected migrate failure")
 	}
 }
 

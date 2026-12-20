@@ -12,6 +12,8 @@ curl -sS localhost:8080/healthz
 curl -sS localhost:8080/readyz
 ```
 
+Runtime requires `VERDICT_ADMIN_DATABASE_URL` and `VERDICT_APP_DATABASE_URL`. First boot needs a `CREATEROLE` or superuser admin URL so the process can create `verdict_migrator` and `verdict_app`. Later starts may use the migrator URL once those roles exist. The app URL must connect as `verdict_app`, not a superuser. See `.env.example`.
+
 ## Develop
 
 ```bash

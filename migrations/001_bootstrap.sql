@@ -74,6 +74,15 @@ GRANT SELECT, INSERT ON TABLE audit_log TO verdict_app;
 REVOKE DELETE ON TABLE tenants FROM verdict_app;
 REVOKE UPDATE, DELETE ON TABLE audit_log FROM verdict_app;
 
-GRANT ALL ON TABLE tenants TO verdict_migrator;
-GRANT ALL ON TABLE audit_log TO verdict_migrator;
-GRANT ALL ON TABLE schema_migrations TO verdict_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE tenants TO verdict_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE audit_log TO verdict_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE schema_migrations TO verdict_migrator;
+REVOKE TRUNCATE ON TABLE tenants FROM verdict_migrator;
+REVOKE TRUNCATE ON TABLE audit_log FROM verdict_migrator;
+REVOKE TRUNCATE ON TABLE schema_migrations FROM verdict_migrator;
+
+-- Later starts may migrate as verdict_migrator; that role must own these objects.
+GRANT CREATE, USAGE ON SCHEMA public TO verdict_migrator;
+ALTER TABLE schema_migrations OWNER TO verdict_migrator;
+ALTER TABLE tenants OWNER TO verdict_migrator;
+ALTER TABLE audit_log OWNER TO verdict_migrator;

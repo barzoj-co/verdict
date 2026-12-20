@@ -18,13 +18,13 @@ func main() {
 	defer stop()
 
 	cfg := postgres.Config{
-		AdminDSN:         envOr("VERDICT_ADMIN_DATABASE_URL", envOr("DATABASE_URL", "")),
-		AppDSN:           envOr("VERDICT_APP_DATABASE_URL", envOr("DATABASE_URL", "")),
+		AdminDSN:         os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
+		AppDSN:           os.Getenv("VERDICT_APP_DATABASE_URL"),
 		AppPassword:      os.Getenv("VERDICT_APP_PASSWORD"),
 		MigratorPassword: os.Getenv("VERDICT_MIGRATOR_PASSWORD"),
 	}
 	if cfg.AdminDSN == "" || cfg.AppDSN == "" {
-		log.Fatal("VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL (or DATABASE_URL) are required")
+		log.Fatal("VERDICT_ADMIN_DATABASE_URL and VERDICT_APP_DATABASE_URL are required")
 	}
 
 	store, err := postgres.Open(ctx, cfg)

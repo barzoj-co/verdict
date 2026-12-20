@@ -20,12 +20,23 @@ func Migrate(ctx context.Context, adminDSN string) error {
 	}
 	defer pool.Close()
 
-	if _, err := pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS schema_migrations (
-			version TEXT PRIMARY KEY,
-			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)`); err != nil {
-		return fmt.Errorf("postgres: ensure schema_migrations: %w", err)
+	var schemaReady bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM information_schema.tables
+			WHERE table_schema = 'public' AND table_name = 'schema_migrations'
+		)`).Scan(&schemaReady); err != nil {
+		return fmt.Errorf("postgres: check schema_migrations: %w", err)
+	}
+	if !schemaReady {
+		if _, err := pool.Exec(ctx, `
+			CREATE TABLE IF NOT EXISTS schema_migrations (
+				version TEXT PRIMARY KEY,
+				applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+			)`); err != nil {
+			return fmt.Errorf("postgres: ensure schema_migrations: %w", err)
+		}
 	}
 
 	entries, err := fs.ReadDir(migrations.FS, ".")

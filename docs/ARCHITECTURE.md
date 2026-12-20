@@ -42,7 +42,7 @@ Shared error shape (`ProblemDetails`) and cursor pagination primitives live in `
 
 ## Storage (PostgreSQL 16)
 
-Migrations are embedded (`//go:embed`) under `migrations/` and applied at process start using an admin/migration DSN. Runtime queries use the non-superuser role `verdict_app`.
+Migrations are embedded (`//go:embed`) under `migrations/` and applied at process start under a bootstrap advisory lock. First boot uses `VERDICT_ADMIN_DATABASE_URL` with a `CREATEROLE` or superuser connection to create `verdict_migrator` and `verdict_app`. Later starts may use the migrator DSN when those roles already exist. Runtime queries use only `VERDICT_APP_DATABASE_URL` as `verdict_app`; Open rejects superuser or `BYPASSRLS` runtime connections.
 
 Bootstrap schema:
 
@@ -60,7 +60,7 @@ Enforcement:
 
 ## Packaging
 
-- Multi-stage `Dockerfile` builds a non-root static binary image
+- Multi-stage `Dockerfile` builds a non-root static binary image (Node 22 for TypeSpec generate)
 - `compose.yml` runs the Go server with `postgres:16-alpine` for one-command local startup
 
 ## CI baseline

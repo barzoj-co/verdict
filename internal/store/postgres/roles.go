@@ -10,6 +10,8 @@ import (
 )
 
 // EnsureRoles creates verdict_migrator and verdict_app (non-superuser) and grants CONNECT.
+// The admin connection must be a superuser or CREATEROLE role on first bootstrap.
+// Subsequent starts may use a connection that cannot create roles when both roles already exist.
 func EnsureRoles(ctx context.Context, cfg Config) error {
 	pool, err := pgxpool.New(ctx, cfg.AdminDSN)
 	if err != nil {
@@ -17,16 +19,38 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	}
 	defer pool.Close()
 
+	var canCreateRole bool
+	if err := pool.QueryRow(ctx, `
+		SELECT rolsuper OR rolcreaterole
+		FROM pg_roles
+		WHERE rolname = current_user`).Scan(&canCreateRole); err != nil {
+		return fmt.Errorf("postgres: inspect admin role: %w", err)
+	}
+
+	var migratorExists, appExists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'verdict_migrator')`).Scan(&migratorExists); err != nil {
+		return fmt.Errorf("postgres: check migrator role: %w", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'verdict_app')`).Scan(&appExists); err != nil {
+		return fmt.Errorf("postgres: check app role: %w", err)
+	}
+
+	if !canCreateRole {
+		if migratorExists && appExists {
+			return nil
+		}
+		return fmt.Errorf("postgres: admin DSN cannot create roles; use a CREATEROLE or superuser connection for first bootstrap")
+	}
+
 	appPassword := cfg.AppPassword
 	if appPassword == "" {
 		appPassword = passwordFromDSN(cfg.AppDSN)
 	}
-	migratorPassword := cfg.MigratorPassword
-	if migratorPassword == "" {
-		migratorPassword = "verdict_migrator_dev"
+	if appPassword == "" && !appExists {
+		return fmt.Errorf("postgres: app password is required to create verdict_app")
 	}
-	if appPassword == "" {
-		return fmt.Errorf("postgres: app password is required to ensure verdict_app role")
+	if cfg.MigratorPassword == "" && !migratorExists {
+		return fmt.Errorf("postgres: VERDICT_MIGRATOR_PASSWORD is required to create verdict_migrator")
 	}
 
 	dbName, err := databaseName(cfg.AdminDSN)
@@ -34,29 +58,26 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 		return err
 	}
 
-	stmts := []string{
-		`DO $$ BEGIN
-			IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'verdict_migrator') THEN
-				CREATE ROLE verdict_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
-			END IF;
-		END $$;`,
-		`DO $$ BEGIN
-			IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'verdict_app') THEN
-				CREATE ROLE verdict_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
-			END IF;
-		END $$;`,
+	if !migratorExists {
+		if _, err := pool.Exec(ctx, `CREATE ROLE verdict_migrator LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`); err != nil {
+			return fmt.Errorf("postgres: create migrator role: %w", err)
+		}
 	}
-	for _, stmt := range stmts {
-		if _, err := pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("postgres: ensure role: %w", err)
+	if !appExists {
+		if _, err := pool.Exec(ctx, `CREATE ROLE verdict_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT`); err != nil {
+			return fmt.Errorf("postgres: create app role: %w", err)
 		}
 	}
 
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER ROLE verdict_migrator WITH LOGIN PASSWORD %s`, quoteLiteral(migratorPassword))); err != nil {
-		return fmt.Errorf("postgres: set migrator password: %w", err)
+	if cfg.MigratorPassword != "" {
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER ROLE verdict_migrator WITH LOGIN PASSWORD %s`, quoteLiteral(cfg.MigratorPassword))); err != nil {
+			return fmt.Errorf("postgres: set migrator password: %w", err)
+		}
 	}
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER ROLE verdict_app WITH LOGIN PASSWORD %s`, quoteLiteral(appPassword))); err != nil {
-		return fmt.Errorf("postgres: set app password: %w", err)
+	if appPassword != "" {
+		if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER ROLE verdict_app WITH LOGIN PASSWORD %s`, quoteLiteral(appPassword))); err != nil {
+			return fmt.Errorf("postgres: set app password: %w", err)
+		}
 	}
 
 	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CONNECT ON DATABASE %s TO verdict_migrator`, pgxQuoteIdent(dbName))); err != nil {
@@ -91,6 +112,9 @@ func databaseName(dsn string) (string, error) {
 		return "", fmt.Errorf("postgres: parse DSN: %w", err)
 	}
 	name := strings.TrimPrefix(u.Path, "/")
+	if i := strings.IndexByte(name, '?'); i >= 0 {
+		name = name[:i]
+	}
 	if name == "" {
 		return "", fmt.Errorf("postgres: database name missing from DSN")
 	}
