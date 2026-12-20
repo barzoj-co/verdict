@@ -326,9 +326,35 @@ func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
 	if err := EnsureRoles(ctx, limited); err != nil {
 		t.Fatalf("EnsureRoles with CREATEROLE admin after grants exist: %v", err)
 	}
-	if err := EnsureHelperRoles(ctx, createroleDSN); err != nil {
+	if err := ensureHelperRolesDSN(ctx, createroleDSN, cfg.MigratorDSN); err != nil {
 		t.Fatalf("EnsureHelperRoles with CREATEROLE admin after grants exist: %v", err)
 	}
+
+	// After 006, helper CREATE is not required even if a helper currently holds
+	// CREATE. A CREATEROLE admin cannot SELECT schema_migrations, so the check
+	// must use the migrator DSN rather than inferring from current privileges.
+	if _, err := adminPool.Exec(ctx, `GRANT CREATE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
+		t.Fatalf("grant helper CREATE: %v", err)
+	}
+	needCreate, err := helperRolesNeedSchemaCreate(ctx, limitedPool, cfg.MigratorDSN)
+	if err != nil {
+		t.Fatalf("helperRolesNeedSchemaCreate: %v", err)
+	}
+	if needCreate {
+		t.Fatal("expected helper CREATE to be finished after migration 006")
+	}
+	if _, err := adminPool.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM verdict_auth, verdict_operator`); err != nil {
+		t.Fatalf("restore helper CREATE revoke: %v", err)
+	}
+
+	reopen := cfg
+	reopen.BootstrapRoles = false
+	reopen.AdminDSN = createroleDSN
+	store, err = Open(ctx, reopen)
+	if err != nil {
+		t.Fatalf("Open with CREATEROLE admin after grants exist: %v", err)
+	}
+	store.Close()
 }
 
 func TestWithTenantError(t *testing.T) {

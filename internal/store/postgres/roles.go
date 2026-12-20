@@ -101,7 +101,7 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	if err := grantSchemaOrOK(ctx, pool, "verdict_app", false); err != nil {
 		return err
 	}
-	if err := ensureHelperRoles(ctx, pool); err != nil {
+	if err := ensureHelperRoles(ctx, pool, cfg.MigratorDSN); err != nil {
 		return err
 	}
 	if err := ensureExtensions(ctx, pool); err != nil {
@@ -114,7 +114,7 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 // These roles never receive LOGIN or BYPASSRLS; verdict_app stays isolated.
 // verdict_migrator is granted membership so migrations can ALTER FUNCTION ... OWNER TO
 // the helpers (PostgreSQL requires membership to reassign ownership).
-func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
+func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool, migratorDSN string) error {
 	for _, role := range []string{"verdict_auth", "verdict_operator"} {
 		var exists bool
 		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
@@ -133,7 +133,7 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
 	// USAGE is always required. CREATE is needed while auth helper migrations run:
 	// 005 ALTER FUNCTION ... OWNER TO, and 006 SET ROLE + CREATE OR REPLACE.
 	// Do not re-grant CREATE on every boot once that chain has finished.
-	needCreate, err := helperRolesNeedSchemaCreate(ctx, pool)
+	needCreate, err := helperRolesNeedSchemaCreate(ctx, pool, migratorDSN)
 	if err != nil {
 		return err
 	}
@@ -161,10 +161,10 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
 // requires schema CREATE on the helper roles has finished (currently through 006).
 //
 // schema_migrations is owned by verdict_migrator, so a CREATEROLE admin that is
-// not the table owner cannot SELECT it. information_schema also hides tables the
-// caller cannot access. Detect the table via pg_catalog; if SELECT is denied,
-// treat CREATE as still required only when a helper currently holds it.
-func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+// not the table owner cannot SELECT it. Detect the table via pg_catalog. If the
+// admin cannot SELECT the version row, read it as the migrator so post-006
+// bootstrap still revokes helper CREATE.
+func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool, migratorDSN string) (bool, error) {
 	var hasTable bool
 	if err := pool.QueryRow(ctx, `
 		SELECT EXISTS (
@@ -180,38 +180,40 @@ func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool,
 	if !hasTable {
 		return true, nil
 	}
+	applied, err := migration006Applied(ctx, pool)
+	if err == nil {
+		return !applied, nil
+	}
+	if !isInsufficientPrivilege(err) || migratorDSN == "" {
+		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
+	}
+	migratorPool, merr := pgxpool.New(ctx, migratorDSN)
+	if merr != nil {
+		return false, fmt.Errorf("postgres: open migrator pool for helper CREATE: %w", merr)
+	}
+	defer migratorPool.Close()
+	applied, err = migration006Applied(ctx, migratorPool)
+	if err != nil {
+		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
+	}
+	return !applied, nil
+}
+
+func migration006Applied(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	var applied bool
 	err := pool.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM schema_migrations WHERE version = '006_auth_audit_lock.sql'
 		)`).Scan(&applied)
-	if err == nil {
-		return !applied, nil
-	}
-	if !isInsufficientPrivilege(err) {
-		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
-	}
-	for _, role := range []string{"verdict_auth", "verdict_operator"} {
-		var exists bool
-		if qerr := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); qerr != nil {
-			return false, fmt.Errorf("postgres: check role %s for helper CREATE: %w", role, qerr)
-		}
-		if !exists {
-			return true, nil
-		}
-		var hasCreate bool
-		if qerr := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); qerr != nil {
-			return false, fmt.Errorf("postgres: check %s schema CREATE for helper bootstrap: %w", role, qerr)
-		}
-		if hasCreate {
-			return true, nil
-		}
-	}
-	return false, nil
+	return applied, err
 }
 
 // EnsureHelperRoles creates NOLOGIN verdict_auth / verdict_operator via AdminDSN.
 func EnsureHelperRoles(ctx context.Context, adminDSN string) error {
+	return ensureHelperRolesDSN(ctx, adminDSN, "")
+}
+
+func ensureHelperRolesDSN(ctx context.Context, adminDSN, migratorDSN string) error {
 	if adminDSN == "" {
 		return fmt.Errorf("postgres: admin DSN is required to ensure helper roles")
 	}
@@ -220,7 +222,7 @@ func EnsureHelperRoles(ctx context.Context, adminDSN string) error {
 		return fmt.Errorf("postgres: open admin pool for helper roles: %w", err)
 	}
 	defer pool.Close()
-	return ensureHelperRoles(ctx, pool)
+	return ensureHelperRoles(ctx, pool, migratorDSN)
 }
 
 // EnsureExtensions creates database extensions that require elevated privileges.
