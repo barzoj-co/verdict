@@ -70,6 +70,23 @@ func TestIngestProjectReportNonFatalAndScopes(t *testing.T) {
 	if !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("invalid key_rule with non_fatal: %v", err)
 	}
+
+	robotXML := `<robot><suite name="Root"><test name="T"><status status="PASS"/></test></suite></robot>`
+	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "robot", KeyRule: "classname_only", XML: robotXML, NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid key_rule with robot+non_fatal: %v", err)
+	}
+	out, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "robot", KeyRule: "classname_name", XML: robotXML, NonFatal: true,
+	})
+	if err != nil {
+		t.Fatalf("valid key_rule ignored for robot: %v", err)
+	}
+	if out == nil {
+		t.Fatal("expected ingest outcome for robot with valid key_rule")
+	}
 }
 
 func TestIngestProjectReportAtomicPersistenceFailure(t *testing.T) {

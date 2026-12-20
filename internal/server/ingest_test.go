@@ -146,5 +146,16 @@ func TestIngestHandlersErrorMapping(t *testing.T) {
 		if _, ok := resp.(publicapi.IngestProjectReport400JSONResponse); !ok {
 			t.Fatalf("invalid key_rule: got %T", resp)
 		}
+		robotXML := `<robot><suite name="Root"><test name="T"><status status="PASS"/></test></suite></robot>`
+		badRobot := publicapi.IngestReportRequest{Format: publicapi.Robot, Xml: robotXML, KeyRule: &badRule}
+		resp, err = apiBig.IngestProjectReport(ctxCI, publicapi.IngestProjectReportRequestObject{
+			ProjectKey: "TMS", Params: publicapi.IngestProjectReportParams{NonFatal: &nf}, Body: &badRobot,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := resp.(publicapi.IngestProjectReport400JSONResponse); !ok {
+			t.Fatalf("invalid key_rule with robot: got %T", resp)
+		}
 	})
 }

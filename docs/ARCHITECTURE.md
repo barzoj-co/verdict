@@ -155,7 +155,7 @@ Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current
 - `POST /v1/runs/{runId}/ingests` — append a report to an existing run. Query `non_fatal` defaults to **false**.
 - `GET /v1/runs/{runId}/unmapped-results` — cursor-paginated unmapped entries (`include_superseded` optional)
 
-Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), optional `key_rule` (`classname_name` default | `name`) for JUnit, optional `finish`.
+Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), optional `key_rule` (`classname_name` default | `name`; applied for JUnit, ignored for Robot, but any other value is always **400**), optional `finish`.
 
 ### Mapping
 

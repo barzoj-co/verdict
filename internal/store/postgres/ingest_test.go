@@ -152,6 +152,73 @@ func TestIngestFinishRequiresStoredEntries(t *testing.T) {
 	}
 }
 
+func TestIngestFinishWithOnlyUnchanged(t *testing.T) {
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "ingu-"+uuid.NewString()[:8], "IngestUnchangedFinish", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "TMS", Name: "TMS", CreatedBy: "admin",
+	}, "admin", "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.CreateTestRun(ctx, tenantID, postgres.CreateTestRunInput{
+		ProjectID: proj.ID, ScopeKind: "project", Name: "unchanged-finish", Source: "ci",
+	}, "ci", "ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []postgres.IngestEntry{
+		{AutomationKey: "ghost.x", RawName: "x", Status: "passed", OccurrenceCount: 1},
+	}
+	first, err := store.IngestReport(ctx, tenantID, postgres.IngestReportInput{
+		RunID: run.ID, Format: "junit", Payload: []byte("payload-1"), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Finish: false, Entries: entries,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Finished || first.UnmappedCount != 1 {
+		t.Fatalf("first ingest: %+v", first)
+	}
+
+	second, err := store.IngestReport(ctx, tenantID, postgres.IngestReportInput{
+		RunID: run.ID, Format: "junit", Payload: []byte("payload-2"), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Finish: true, Entries: entries,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Finished {
+		t.Fatalf("finish with only unchanged must mark finished: %+v", second)
+	}
+	if second.UnchangedCount == 0 || second.MatchedCount != 0 || second.UnmappedCount != 0 {
+		t.Fatalf("expected unchanged-only second ingest: %+v", second)
+	}
+	got, err := store.GetTestRun(ctx, tenantID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "finished" || got.FinishedAt == nil {
+		t.Fatalf("run should be finished: %+v", got)
+	}
+}
+
 func TestCreateTestRunAndIngestReportAtomicRollback(t *testing.T) {
 	cfg := integrationConfig(t)
 	ctx := context.Background()

@@ -204,17 +204,21 @@ func effectiveMax(maxBytes int64) int64 {
 func (s *RunService) parseReport(in IngestReportInput) (*ingest.ParseResult, error) {
 	format := strings.ToLower(strings.TrimSpace(in.Format))
 	payload := []byte(in.XML)
+
+	// Validate key_rule for every format before parsing. Robot ignores the value,
+	// but unsupported values are still request validation errors (HTTP 400).
+	rule := ingest.KeyRuleClassnameName
+	switch strings.TrimSpace(in.KeyRule) {
+	case string(ingest.KeyRuleName):
+		rule = ingest.KeyRuleName
+	case "", string(ingest.KeyRuleClassnameName):
+		// default classname_name
+	default:
+		return nil, fmt.Errorf("%w: invalid key_rule", ErrInvalid)
+	}
+
 	switch format {
 	case "junit":
-		rule := ingest.KeyRuleClassnameName
-		switch strings.TrimSpace(in.KeyRule) {
-		case string(ingest.KeyRuleName):
-			rule = ingest.KeyRuleName
-		case "", string(ingest.KeyRuleClassnameName):
-			// default classname_name
-		default:
-			return nil, fmt.Errorf("%w: invalid key_rule", ErrInvalid)
-		}
 		return ingest.ParseJUnit(payload, rule)
 	case "robot":
 		return ingest.ParseRobot(payload)

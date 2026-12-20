@@ -456,6 +456,13 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 		if badRule.Code != http.StatusBadRequest {
 			t.Fatalf("invalid key_rule: got %d %s", badRule.Code, badRule.Body.String())
 		}
+		robotXML := `<?xml version="1.0"?><robot><suite name="Root"><test name="T"><status status="PASS"/></test></suite></robot>`
+		badRobotRule := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests?non_fatal=true", ciTok.Secret, map[string]any{
+			"format": "robot", "key_rule": "classname_only", "xml": robotXML,
+		})
+		if badRobotRule.Code != http.StatusBadRequest {
+			t.Fatalf("invalid key_rule with robot: got %d %s", badRobotRule.Code, badRobotRule.Body.String())
+		}
 	})
 
 	t.Run("cross_tenant_and_unmapped_immutability", func(t *testing.T) {
