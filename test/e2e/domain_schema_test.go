@@ -344,6 +344,55 @@ func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
 	_ = mutableDomainTables
 }
 
+func TestImmutabilityTriggersBlockPrivilegedMutation(t *testing.T) {
+	// Migration 013: triggers reject UPDATE/DELETE even for roles that bypass grants.
+	declareAutomationKey(t, "e2e.storage.immutability_triggers_audit_revisions_tokens")
+	cfg := testConfig(t)
+	ctx := context.Background()
+	admin, store := openAdminAndStore(t, cfg)
+	defer admin.Close()
+	defer store.Close()
+
+	fixture := seedTwinCatalog(t, admin)
+
+	deny := func(name, sql string, args ...any) {
+		t.Helper()
+		_, err := admin.Exec(ctx, sql, args...)
+		if err == nil {
+			t.Fatalf("%s: expected trigger rejection", name)
+		}
+		if !isInsufficientPrivilege(err) && !isCheckViolation(err) {
+			t.Fatalf("%s: expected immutability denial, got: %v", name, err)
+		}
+	}
+
+	deny("audit_log update", `UPDATE audit_log SET action = 'tampered' WHERE tenant_id = $1`, fixture.tenantA)
+	deny("audit_log delete", `DELETE FROM audit_log WHERE tenant_id = $1`, fixture.tenantA)
+	deny("revision update", `UPDATE test_case_revisions SET change_reason = 'tampered' WHERE id = $1`, fixture.revisionA)
+	deny("revision delete", `DELETE FROM test_case_revisions WHERE id = $1`, fixture.revisionA)
+	deny("api_tokens token_hash", `UPDATE api_tokens SET token_hash = 'tampered' WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens scopes", `UPDATE api_tokens SET scopes = ARRAY['admin'] WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens project_ids", `UPDATE api_tokens SET project_ids = ARRAY[$1]::uuid[] WHERE id = $2`, uuid.New(), fixture.tokenA)
+	deny("api_tokens delete", `DELETE FROM api_tokens WHERE id = $1`, fixture.tokenA)
+
+	// Soft-revoke then reject un-revoke via trigger.
+	mustExec(t, admin, `UPDATE api_tokens SET revoked_at = now(), revoked_by = 'e2e' WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens unrevoke", `UPDATE api_tokens SET revoked_at = NULL WHERE id = $1`, fixture.tokenA)
+
+	// Allowed mutable columns still work for the runtime role.
+	tx, err := store.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, fixture.tenantA.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, fixture.tokenA); err != nil {
+		t.Fatalf("last_used_at should be allowed: %v", err)
+	}
+}
+
 func TestVerdictAppCannotGrantPrivileges(t *testing.T) {
 	// REQ-STOR-003: runtime role cannot escalate; GRANT is a no-op warning without GRANT OPTION.
 	cfg := testConfig(t)

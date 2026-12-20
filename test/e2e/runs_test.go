@@ -450,9 +450,32 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 		if sum.Summary.Error != 1 || sum.Summary.Untested != 1 || sum.Summary.Expected != 2 {
 			t.Fatalf("summary after late: %+v", sum.Summary)
 		}
-		audit := mustJSON(t, mux, http.MethodGet, "/v1/audit-log?action=test_run.finish&limit=5", adminA.Secret, nil)
+		// Idempotent re-finish must not append a second test_run.finish audit.
+		again := mustJSON(t, mux, http.MethodPatch, "/v1/runs/"+run.ID, rwTok.Secret, map[string]any{
+			"status": "finished",
+		})
+		if again.Code != http.StatusOK {
+			t.Fatalf("re-finish: %d %s", again.Code, again.Body.String())
+		}
+		audit := mustJSON(t, mux, http.MethodGet, "/v1/audit-log?action=test_run.finish&limit=50", adminA.Secret, nil)
 		if !strings.Contains(audit.Body.String(), "test_run.finish") {
 			t.Fatalf("finish audit missing: %s", audit.Body.String())
+		}
+		var page struct {
+			Items []struct {
+				Action   string `json:"action"`
+				EntityID string `json:"entity_id"`
+			} `json:"items"`
+		}
+		mustDecode(t, audit.Body, &page)
+		finishCount := 0
+		for _, item := range page.Items {
+			if item.Action == "test_run.finish" && item.EntityID == run.ID {
+				finishCount++
+			}
+		}
+		if finishCount != 1 {
+			t.Fatalf("expected exactly 1 finish audit for run, got %d in %s", finishCount, audit.Body.String())
 		}
 	})
 
