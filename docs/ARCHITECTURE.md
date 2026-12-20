@@ -1,10 +1,10 @@
-# Verdict Architecture (T-01)
+# Verdict Architecture (T-02)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree currently covers the T-00 bootstrap plus T-01 multi-tenant domain schema: PostgreSQL 16 tables with composite tenant FKs, FORCE RLS, append-only runtime grants, and single/multi deployment mode via environment configuration.
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), and T-02 operator tenant provisioning, scoped bearer tokens, and append-only audit reads.
 
 ## Layout
 
@@ -14,94 +14,83 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `gen/openapi`, `gen/go/*` | Generated OpenAPI 3.0 and Go stubs (`make generate`; gitignored) |
 | `cmd/verdict` | Process entrypoint |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
-| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, deployment mode |
+| `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
+| `internal/service` | Domain services (auth/tenant/token/audit) |
+| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth helpers |
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
-| `test/e2e` | Real Postgres + live HTTP E2E harness (RLS, append-only, modes) |
+| `test/e2e` | Real Postgres + live HTTP E2E harness |
 | `docs/` | Engineering standards and this architecture note |
 
 ## HTTP surfaces
 
 Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two Go packages:
 
-- **Public** (`gen/openapi/verdict-public.yaml` → `gen/go/publicapi`): `GET /healthz`, `GET /readyz`
-- **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`): `GET /admin/v1/healthz`
+- **Public** (`gen/openapi/verdict-public.yaml` → `gen/go/publicapi`):
+  - `GET /healthz`, `GET /readyz` (unauthenticated)
+  - `POST/GET /v1/tokens`, `DELETE /v1/tokens/{tokenId}` (bearer `vrd_…`, `admin` scope)
+  - `GET /v1/audit-log` (bearer `vrd_…`, `admin` scope; read-only)
+- **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
+  - `GET /admin/v1/healthz` (unauthenticated)
+  - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
 
-Handlers are generated `strict-server` adapters on stdlib `net/http`. No web framework. Public and operator muxes are mounted in one binary.
+Handlers are generated `strict-server` adapters on stdlib `net/http`. Public and operator muxes mount in one binary behind `internal/auth` middleware.
 
-`GET /healthz` and `GET /admin/v1/healthz` are liveness checks (process up). `GET /readyz` checks PostgreSQL connectivity and returns 503 when the database is unreachable. Health/readiness expose no tenant data and require no auth yet.
+Auth rules:
 
-Shared error shape (`ProblemDetails`) and cursor pagination primitives live in `api/common` for later endpoints.
+- Public API uses bearer API tokens only in v1 (no OIDC).
+- Operator key and public `vrd_` tokens are not interchangeable: each surface returns `401` for the other credential.
+- Operator routes are absent from the public OpenAPI document by construction.
+- Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
+
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`).
 
 ## Code generation pipeline
 
 1. `tsp compile` for `api/public` and `api/operator` with `@typespec/openapi3` (`openapi-versions: ["3.0.0"]`, `warn-as-error: true`, `operation-id-strategy: explicit-only`, `omit-unreachable-types: true`).
 2. `go tool oapi-codegen` with `models`, `client`, `std-http-server`, `strict-server`, `resolve-type-name-collisions: true`.
-3. Zero OpenAPI post-processing or stripping scripts. Operator routes are absent from the public document by construction (separate packages); `internal/apigen` asserts that.
+3. Zero OpenAPI post-processing or stripping scripts. `internal/apigen` asserts bidirectional OpenAPI ↔ mux coverage for both specs.
 
 ## Storage (PostgreSQL 16)
 
 ### Roles
 
-1. **Admin** (`VERDICT_ADMIN_DATABASE_URL`, optional): used with `-bootstrap-roles` to create `verdict_migrator` / `verdict_app` and install required extensions (`pg_trgm`). Role creation needs `CREATEROLE` or superuser; installing `pg_trgm` needs `CREATE` on the database (typically superuser or database owner). Passwords are set only at `CREATE ROLE` time. Migrations never run `CREATE EXTENSION` as `verdict_migrator`.
-2. **Migrator** (`VERDICT_MIGRATOR_DATABASE_URL`, required): applies embedded SQL migrations (`//go:embed` under `migrations/`). Owns schema objects. Has `SELECT/INSERT/UPDATE/DELETE` for migrations; never `TRUNCATE`. Forward migrations that backfill under `FORCE ROW LEVEL SECURITY` temporarily disable RLS as table owner, then restore `ENABLE` + `FORCE`.
-3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool as `verdict_app`. Startup asserts `current_user = verdict_app` and rejects `rolsuper` / `rolbypassrls`.
+1. **Admin** (`VERDICT_ADMIN_DATABASE_URL`, optional): `-bootstrap-roles` creates `verdict_migrator` / `verdict_app`, NOLOGIN helpers `verdict_auth` / `verdict_operator`, and installs `pg_trgm`.
+2. **Migrator** (`VERDICT_MIGRATOR_DATABASE_URL`, required): applies embedded SQL migrations. Owns schema objects. No `TRUNCATE`. No `BYPASSRLS`.
+3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool as `verdict_app`. Startup asserts non-superuser / no `BYPASSRLS`.
+4. **Helpers** (`verdict_auth`, `verdict_operator`): NOLOGIN, no `BYPASSRLS`. Own narrowly-scoped `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`). `verdict_app` receives `EXECUTE` only — never cross-tenant table `SELECT`.
 
-`EnsureRoles` / `EnsureExtensions` and `Migrate` run under a PostgreSQL advisory lock so concurrent process starts do not race. Before migrate, Open checks that `pg_trgm` is installed and returns an actionable error if bootstrap was skipped.
+Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. `last_used_at` updates run inside `WithTenant` after tenant resolution.
 
 ### Deployment modes (`REQ-TEN-005`)
 
-Same binary, configured only via environment:
-
 | Variable | Meaning |
 |---|---|
-| `VERDICT_MODE` | `multi` (default when empty) or `single`; other values are rejected |
-| `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single`; inserts a deterministic tenant id derived from the slug if missing (existing tenant state is preserved on restart) |
+| `VERDICT_MODE` | `multi` (default when empty) or `single` |
+| `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single` |
+| `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
 
-`Store.WithTenant(ctx, tenantID, fn)` opens a transaction and sets `set_config('app.tenant_id', tenantID.String(), true)` (transaction-local) before running `fn`.
+`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`.
 
-### Domain schema
+### Domain schema (auth-relevant)
 
-Operator-managed:
+- `tenants` — operator-managed registry
+- `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete)
+- `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
 
-- `tenants` — `id`, `slug` (partial unique when not deleted), `name`, `status`, soft-delete columns
-
-Tenant-owned (composite PK `(tenant_id, id)` unless noted):
-
-- `api_tokens` — hashed bearer tokens and scopes
-- `projects` — per-tenant project keys (partial unique `(tenant_id, key)`); holds `suite_seq` / `case_seq`
-- `test_suites` — nestable tree via `parent_id`; codes like `TS-<KEY>-<n>`; composite FKs to projects and parent suites
-- `test_cases` — codes like `TC-<KEY>-<n>`; `steps` JSONB; generated `search_tsv`; GIN + `pg_trgm` indexes; **no** `requirement_refs` column (requirements link only via `issue_links`)
-- `test_case_revisions` — **append-only** JSON snapshots per revision
-- `issue_links` — tracker-agnostic links (`jira`, `github`, `bitbucket`, `asana`, `linear`, `custom`)
-- `test_runs` — manual/ci/mixed runs with environment JSON
-- `test_run_expected_cases` — **append-only** frozen subtree snapshot; PK `(tenant_id, run_id, test_case_id)`
-- `ci_ingests` — **append-only** junit/robot ingest records
-- `test_results` — **append-only** results (superseded rows remain as history)
-- `unmapped_results` — CI rows awaiting mapping
-- `audit_log` — **append-only** (`actor`, `action`, `entity_type`, `entity_id`, `details`)
+Mutations `tenant.create`, `token.create`, and `token.revoke` write audit rows in the same database transaction.
 
 ### Enforcement
 
-On every tenant-owned table listed above:
+Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant isolation policies for `verdict_app`. Helper-role policies exist only to back the SECURITY DEFINER functions above. Runtime grants remain: mutable tables `SELECT/INSERT/UPDATE`; append-only tables `SELECT/INSERT`; zero `DELETE` / `TRUNCATE` for `verdict_app`.
 
-- `ENABLE ROW LEVEL SECURITY` + `FORCE ROW LEVEL SECURITY`
-- Policy for `verdict_app`: `USING` / `WITH CHECK` on `tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`
-- Composite foreign keys always include `tenant_id` so cross-tenant references fail at the database
-
-`verdict_app` privileges:
-
-- Mutable tables (`tenants`, `api_tokens`, `projects`, `test_suites`, `test_cases`, `issue_links`, `test_runs`, `unmapped_results`): `SELECT, INSERT, UPDATE` only
-- Append-only tables (`audit_log`, `test_case_revisions`, `test_run_expected_cases`, `ci_ingests`, `test_results`): `SELECT, INSERT` only
-- Zero `DELETE` and zero `TRUNCATE` on any table; the runtime role cannot `GRANT` itself privileges
-
-`internal/archtest` fails CI if `github.com/jackc/pgx/...` or `database/sql` are imported outside `internal/store/postgres` (and the `test/` harness).
+`internal/archtest` confines `pgx` / `database/sql` to `internal/store/postgres` (and `test/`).
 
 ## Packaging
 
 - Multi-stage `Dockerfile`: Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot`
-- `compose.yml` runs the Go server with `postgres:16-alpine` and `-bootstrap-roles` (roles + `pg_trgm`) for one-command local startup
+- `compose.yml` runs the Go server with `postgres:16-alpine`, `-bootstrap-roles`, and `VERDICT_OPERATOR_KEY`
 
 ## CI baseline
 

@@ -95,10 +95,61 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`); err != nil {
 		return fmt.Errorf("postgres: grant app schema: %w", err)
 	}
+	if err := ensureHelperRoles(ctx, pool); err != nil {
+		return err
+	}
 	if err := ensureExtensions(ctx, pool); err != nil {
 		return err
 	}
 	return nil
+}
+
+// ensureHelperRoles creates NOLOGIN helper roles used as SECURITY DEFINER owners.
+// These roles never receive LOGIN or BYPASSRLS; verdict_app stays isolated.
+// verdict_migrator is granted membership so migrations can ALTER FUNCTION ... OWNER TO
+// the helpers (PostgreSQL requires membership to reassign ownership).
+func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
+	for _, role := range []string{"verdict_auth", "verdict_operator"} {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
+			return fmt.Errorf("postgres: check role %s: %w", role, err)
+		}
+		if !exists {
+			stmt := fmt.Sprintf(
+				`CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`,
+				role,
+			)
+			if _, err := pool.Exec(ctx, stmt); err != nil {
+				return fmt.Errorf("postgres: create role %s: %w", role, err)
+			}
+		}
+	}
+	// CREATE is required only so migrations can ALTER FUNCTION ... OWNER TO these roles;
+	// migration 005 revokes CREATE again after ownership transfer.
+	if _, err := pool.Exec(ctx, `GRANT USAGE, CREATE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
+		return fmt.Errorf("postgres: grant helper schema privileges: %w", err)
+	}
+	// Membership only — migrator is NOINHERIT so table privileges do not leak via INHERIT.
+	if _, err := pool.Exec(ctx, `GRANT verdict_auth TO verdict_migrator`); err != nil {
+		return fmt.Errorf("postgres: grant verdict_auth to migrator: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `GRANT verdict_operator TO verdict_migrator`); err != nil {
+		return fmt.Errorf("postgres: grant verdict_operator to migrator: %w", err)
+	}
+	return nil
+}
+
+// EnsureHelperRoles creates NOLOGIN verdict_auth / verdict_operator via AdminDSN.
+func EnsureHelperRoles(ctx context.Context, adminDSN string) error {
+	if adminDSN == "" {
+		return fmt.Errorf("postgres: admin DSN is required to ensure helper roles")
+	}
+	pool, err := pgxpool.New(ctx, adminDSN)
+	if err != nil {
+		return fmt.Errorf("postgres: open admin pool for helper roles: %w", err)
+	}
+	defer pool.Close()
+	return ensureHelperRoles(ctx, pool)
 }
 
 // EnsureExtensions creates database extensions that require elevated privileges.

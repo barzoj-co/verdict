@@ -1,0 +1,57 @@
+package auth
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+)
+
+type ctxKey int
+
+const principalKey ctxKey = 1
+
+// Principal is the authenticated caller bound to a request.
+type Principal struct {
+	TenantID   uuid.UUID
+	TokenID    uuid.UUID
+	Name       string
+	ActorType  ActorType
+	Scopes     []Scope
+	ProjectIDs []uuid.UUID // nil/empty = unrestricted
+	Operator   bool        // true when authenticated with VERDICT_OPERATOR_KEY
+}
+
+// WithPrincipal stores p on ctx.
+func WithPrincipal(ctx context.Context, p *Principal) context.Context {
+	return context.WithValue(ctx, principalKey, p)
+}
+
+// PrincipalFromContext returns the authenticated principal, if any.
+func PrincipalFromContext(ctx context.Context) (*Principal, bool) {
+	p, ok := ctx.Value(principalKey).(*Principal)
+	return p, ok && p != nil
+}
+
+// AllowedProject checks project restriction for this principal (REQ-AUTH-002).
+func (p *Principal) AllowedProject(projectID uuid.UUID) bool {
+	if p == nil {
+		return false
+	}
+	return AllowedProject(p.ProjectIDs, projectID)
+}
+
+// HasScope checks scopes for this principal.
+func (p *Principal) HasScope(want Scope) bool {
+	if p == nil {
+		return false
+	}
+	if p.Operator {
+		return false // operator key is not a public token with scopes
+	}
+	return HasScope(p.Scopes, want)
+}
+
+// CanAdminTenant is true when the principal may manage tokens/audit.
+func (p *Principal) CanAdminTenant() bool {
+	return p != nil && !p.Operator && CanAdminTenant(p.Scopes)
+}

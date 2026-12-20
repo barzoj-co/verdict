@@ -23,6 +23,7 @@ services:
     environment:
       VERDICT_HTTP_ADDR: ":8080"
       VERDICT_MODE: multi
+      VERDICT_OPERATOR_KEY: dev-operator-key-change-me
       VERDICT_ADMIN_DATABASE_URL: postgres://postgres:postgres@postgres:5432/verdict?sslmode=disable
       VERDICT_MIGRATOR_DATABASE_URL: postgres://verdict_migrator:verdict_migrator_dev@postgres:5432/verdict?sslmode=disable
       VERDICT_APP_DATABASE_URL: postgres://verdict_app:verdict_app_dev@postgres:5432/verdict?sslmode=disable

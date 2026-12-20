@@ -1,0 +1,112 @@
+package auth_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/barzoj-co/verdict/internal/auth"
+)
+
+type memTokens struct {
+	byHash map[string]*auth.TokenRecord
+}
+
+func (m *memTokens) LookupTokenByHash(_ context.Context, tokenHash string) (*auth.TokenRecord, error) {
+	return m.byHash[tokenHash], nil
+}
+
+func (m *memTokens) TouchTokenLastUsed(context.Context, uuid.UUID, uuid.UUID, time.Time) error {
+	return nil
+}
+
+func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
+	t.Parallel()
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := uuid.New()
+	tokenID := uuid.New()
+	tokens := &memTokens{byHash: map[string]*auth.TokenRecord{
+		auth.HashSecret(secret): {
+			TenantID:  tenantID,
+			ID:        tokenID,
+			Name:      "admin",
+			ActorType: auth.ActorHuman,
+			Scopes:    []auth.Scope{auth.ScopeAdmin},
+		},
+	}}
+	const opKey = "test-operator-key-not-a-token"
+	h := auth.Middleware(auth.MiddlewareConfig{
+		OperatorKey: opKey,
+		Tokens:      tokens,
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	t.Run("healthz_open", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("public_token_on_admin_401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/v1/tenants", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("operator_key_on_public_401", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer "+opKey)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("operator_key_ok", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/admin/v1/tenants", nil)
+		req.Header.Set("Authorization", "Bearer "+opKey)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("public_token_ok", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("revoked_401", func(t *testing.T) {
+		now := time.Now()
+		revoked := now.Add(-time.Minute)
+		tokens.byHash[auth.HashSecret(secret)].RevokedAt = &revoked
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+}

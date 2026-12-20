@@ -70,6 +70,9 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 				return err
 			}
 		} else if cfg.AdminDSN != "" {
+			if err := EnsureHelperRoles(ctx, cfg.AdminDSN); err != nil {
+				return err
+			}
 			if err := EnsureExtensions(ctx, cfg.AdminDSN); err != nil {
 				return err
 			}
