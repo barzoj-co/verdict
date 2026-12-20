@@ -64,11 +64,11 @@ var tcTMSAutomationKeys = map[string]string{
 	"TC-TMS-24": "e2e.catalog.case_concurrent_edit_conflict",
 	"TC-TMS-25": "e2e.catalog.case_soft_delete_preserves_history",
 
-	// T-04 / issue links
-	"TC-TMS-26": "e2e.issue.link_multi_provider_cross_project",
-	"TC-TMS-27": "e2e.issue.coverage_cross_project_cross_provider",
-	"TC-TMS-28": "e2e.issue.unverified_without_adapter",
-	"TC-TMS-29": "e2e.issue.no_tracker_writeback",
+	// T-04 / issue links (aligned with test/e2e/issue_links_test.go subtests)
+	"TC-TMS-26": "e2e.issue.generic_link_model_and_validation",
+	"TC-TMS-27": "e2e.issue.mn_links_idempotent_soft_unlink",
+	"TC-TMS-28": "e2e.issue.cross_project_coverage",
+	"TC-TMS-29": "e2e.issue.adapters_scopes_isolation",
 	"TC-TMS-70": "e2e.mcp.issue_link_and_coverage_tools",
 
 	// T-06 / runs
@@ -95,12 +95,12 @@ var tcTMSAutomationKeys = map[string]string{
 	"TC-TMS-46": "e2e.visibility.failing_tests_latest",
 	"TC-TMS-47": "e2e.visibility.flaky_window",
 
-	// T-05 / search
-	"TC-TMS-48": "e2e.search.fulltext_ranking",
-	"TC-TMS-49": "e2e.search.mixed_en_ru_issue_key_partial_key",
-	"TC-TMS-50": "e2e.search.facets_and_pagination",
-	"TC-TMS-51": "e2e.search.read_your_writes",
-	"TC-TMS-52": "e2e.search.special_characters_safe",
+	// T-05 / search (aligned with test/e2e/search_test.go subtests)
+	"TC-TMS-48": "e2e.search.ranking_and_isolation",
+	"TC-TMS-49": "e2e.search.simple_tokenization",
+	"TC-TMS-50": "e2e.search.substring_prefix_anti_collision",
+	"TC-TMS-51": "e2e.search.facets_and_pagination",
+	"TC-TMS-52": "e2e.search.read_your_writes_and_safety",
 
 	// T-09 / MCP (planned)
 	"TC-TMS-53": "e2e.mcp.initialize_and_list_tools",
@@ -133,11 +133,14 @@ func ResolveAutomationKey(pkg, testName, output string) string {
 func extractDeclaredKey(output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
-		if key, ok := strings.CutPrefix(line, AutomationKeyMarker); ok {
-			key = strings.TrimSpace(key)
-			if key != "" {
-				return key
-			}
+		// t.Logf lines in go test -json are prefixed with "file:line: ".
+		idx := strings.Index(line, AutomationKeyMarker)
+		if idx < 0 {
+			continue
+		}
+		key := strings.TrimSpace(line[idx+len(AutomationKeyMarker):])
+		if key != "" {
+			return key
 		}
 	}
 	return ""

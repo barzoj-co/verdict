@@ -20,6 +20,16 @@ func TestResolveAutomationKeyPriority(t *testing.T) {
 		t.Fatalf("declared marker: got %q", got)
 	}
 
+	// go test -json prefixes t.Logf with file:line:
+	got = ResolveAutomationKey(
+		"github.com/barzoj-co/verdict/test/e2e",
+		"TestTenantStoreEnforcedIsolation",
+		"    automation_key_test.go:15: verdict:automation_key=e2e.tenant.store_enforced_isolation\n",
+	)
+	if got != "e2e.tenant.store_enforced_isolation" {
+		t.Fatalf("t.Logf-prefixed marker: got %q", got)
+	}
+
 	got = ResolveAutomationKey(
 		"github.com/barzoj-co/verdict/test/e2e",
 		"TestSearch/e2e.search.fts_ranking",
@@ -114,7 +124,7 @@ func TestConvertDeclaredKeyOverridesMap(t *testing.T) {
 	t.Parallel()
 
 	input := `{"Action":"run","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestX/TC-TMS-37_ignored"}
-{"Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestX/TC-TMS-37_ignored","Output":"verdict:automation_key=e2e.ingest.from_log\n"}
+{"Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestX/TC-TMS-37_ignored","Output":"    keys_test.go:12: verdict:automation_key=e2e.ingest.from_log\n"}
 {"Action":"pass","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestX/TC-TMS-37_ignored","Elapsed":0.01}
 `
 	var buf bytes.Buffer
@@ -123,5 +133,27 @@ func TestConvertDeclaredKeyOverridesMap(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `name="e2e.ingest.from_log"`) {
 		t.Fatalf("expected declared key:\n%s", buf.String())
+	}
+}
+
+func TestResolveAutomationKeySearchAndIssueMaps(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]string{
+		"TestSearchFullTextFacets/TC-TMS-48_ranking_and_isolation":              "e2e.search.ranking_and_isolation",
+		"TestSearchFullTextFacets/TC-TMS-49_simple_tokenization":                "e2e.search.simple_tokenization",
+		"TestSearchFullTextFacets/TC-TMS-50_substring_prefix_anti_collision":    "e2e.search.substring_prefix_anti_collision",
+		"TestSearchFullTextFacets/TC-TMS-51_facets_and_pagination":              "e2e.search.facets_and_pagination",
+		"TestSearchFullTextFacets/TC-TMS-52_read_your_writes_and_safety":        "e2e.search.read_your_writes_and_safety",
+		"TestIssueLinksAndCoverage/TC-TMS-26_generic_link_model_and_validation": "e2e.issue.generic_link_model_and_validation",
+		"TestIssueLinksAndCoverage/TC-TMS-27_mn_links_idempotent_soft_unlink":   "e2e.issue.mn_links_idempotent_soft_unlink",
+		"TestIssueLinksAndCoverage/TC-TMS-28_cross_project_coverage":            "e2e.issue.cross_project_coverage",
+		"TestIssueLinksAndCoverage/TC-TMS-29_adapters_scopes_isolation":         "e2e.issue.adapters_scopes_isolation",
+	}
+	for name, want := range cases {
+		got := ResolveAutomationKey("github.com/barzoj-co/verdict/test/e2e", name, "")
+		if got != want {
+			t.Fatalf("%s: got %q want %q", name, got, want)
+		}
 	}
 }

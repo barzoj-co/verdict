@@ -5,39 +5,55 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/barzoj-co/verdict/internal/junitconv"
 )
 
 func main() {
+	if err := run(); err != nil {
+		fatal(err)
+	}
+}
+
+func run() (err error) {
 	inPath := flag.String("in", "-", "input go test -json file (or - for stdin)")
 	outPath := flag.String("out", "-", "output JUnit XML file (or - for stdout)")
 	flag.Parse()
 
-	in := os.Stdin
+	in := io.Reader(os.Stdin)
 	if *inPath != "-" {
-		f, err := os.Open(*inPath)
-		if err != nil {
-			fatal(err)
+		f, openErr := os.Open(*inPath)
+		if openErr != nil {
+			return openErr
 		}
-		defer func() { _ = f.Close() }()
+		defer func() {
+			if closeErr := f.Close(); closeErr != nil && err == nil {
+				err = fmt.Errorf("close input: %w", closeErr)
+			}
+		}()
 		in = f
 	}
 
-	out := os.Stdout
+	out := io.Writer(os.Stdout)
 	if *outPath != "-" {
-		f, err := os.Create(*outPath)
-		if err != nil {
-			fatal(err)
+		f, createErr := os.Create(*outPath)
+		if createErr != nil {
+			return createErr
 		}
-		defer func() { _ = f.Close() }()
+		defer func() {
+			if closeErr := f.Close(); closeErr != nil && err == nil {
+				err = fmt.Errorf("close output: %w", closeErr)
+			}
+		}()
 		out = f
 	}
 
-	if err := junitconv.Convert(in, out); err != nil {
-		fatal(err)
+	if convErr := junitconv.Convert(in, out); convErr != nil {
+		return convErr
 	}
+	return nil
 }
 
 func fatal(err error) {
