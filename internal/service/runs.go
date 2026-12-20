@@ -25,6 +25,7 @@ type RunStore interface {
 	IngestReport(ctx context.Context, tenantID uuid.UUID, in postgres.IngestReportInput) (*postgres.IngestReportResult, error)
 	CreateTestRunAndIngestReport(ctx context.Context, tenantID uuid.UUID, runIn postgres.CreateTestRunInput, ingestIn postgres.IngestReportInput, actor, actorType string) (*postgres.TestRun, *postgres.IngestReportResult, error)
 	ListUnmappedResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error)
+	GetProjectByID(ctx context.Context, tenantID, projectID uuid.UUID, includeDeleted bool) (*postgres.Project, error)
 	GetTestCaseByRef(ctx context.Context, tenantID uuid.UUID, ref string, includeDeleted bool) (*postgres.TestCase, error)
 	ListCaseHistory(ctx context.Context, tenantID, caseID uuid.UUID, p postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error)
 	ListFailingTests(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error)
@@ -347,6 +348,10 @@ func (s *RunService) ListCaseHistory(ctx context.Context, p *auth.Principal, cas
 	}
 	if !p.AllowedProject(tc.ProjectID) {
 		return nil, ErrNotFound
+	}
+	// Children of soft-deleted projects are 404 (same as GetTestCase).
+	if _, err := s.Store.GetProjectByID(ctx, p.TenantID, tc.ProjectID, false); err != nil {
+		return nil, mapStoreErr(err)
 	}
 	items, err := s.Store.ListCaseHistory(ctx, p.TenantID, tc.ID, params)
 	return items, mapStoreErr(err)

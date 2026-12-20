@@ -29,7 +29,7 @@ func mapTestRun(r postgres.TestRun) publicapi.VerdictCommonTestRun {
 			Blocked:       r.Summary.Blocked,
 			Error:         r.Summary.Error,
 			Untested:      r.Summary.Untested,
-			NotRun:        notRunCount(r.Summary),
+			NotRun:        r.Summary.NotRun,
 			UnmappedCount: r.Summary.UnmappedCount,
 			UntestedCases: mapUntestedCases(r.Summary.UntestedCases),
 		},
@@ -203,13 +203,6 @@ func mapRevision(r postgres.TestCaseRevision) publicapi.VerdictCommonTestCaseRev
 		ChangedBy:    r.ChangedBy,
 		ChangeReason: r.ChangeReason,
 	}
-}
-
-func notRunCount(s postgres.TestRunSummary) int32 {
-	if s.NotRun != 0 {
-		return s.NotRun
-	}
-	return s.Untested
 }
 
 func mapUntestedCases(items []postgres.UntestedCase) []publicapi.VerdictCommonUntestedCase {

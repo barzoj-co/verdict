@@ -20,7 +20,7 @@ func TestIngestHandlersErrorMapping(t *testing.T) {
 	store := &runHandlerStore{run: &postgres.TestRun{
 		ID: runID, ProjectID: projectID, ProjectKey: "TMS", Name: "r", Source: "ci",
 		Status: "running", ScopeKind: "project", StartedAt: time.Now().UTC(),
-		Summary: postgres.TestRunSummary{Expected: 1, Untested: 1},
+		Summary: postgres.TestRunSummary{Expected: 1, Untested: 1, NotRun: 1},
 	}}
 	svc := &service.RunService{Store: store}
 	api := &PublicAPI{Runs: svc, IngestMaxBytes: 32}

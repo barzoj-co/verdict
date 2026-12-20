@@ -547,7 +547,7 @@ model TestRunSummary {
   @doc("Current results with status error.")
   error: int32;
 
-  @doc("Expected cases with no current result yet (not-run count). Equals untested_cases.length when that list is present.")
+  @doc("Expected cases with no current result yet (not-run count). Always populated; equals untested_cases.length on getTestRun. On listTestRuns pages untested_cases may be empty while this count remains set.")
   untested: int32;
 
   @doc("Alias of untested for callers that prefer not_run naming (REQ-VIS-001).")

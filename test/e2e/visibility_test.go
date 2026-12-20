@@ -145,6 +145,68 @@ func TestVisibilityHistoryFailingFlaky(t *testing.T) {
 		if len(page.Items) < 3 {
 			t.Fatalf("want >=3 history entries across branches, got %d", len(page.Items))
 		}
+
+		// Superseded (non-current) results are excluded: re-submit in the same run → one entry.
+		mustJSON(t, mux, http.MethodPost, "/v1/runs/"+mainRun.ID+"/results", rwTok.Secret, map[string]any{
+			"case_id": cA.ID, "status": "failed",
+		})
+		afterSuper := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+cA.Code+"/history?branch=main&limit=50", roTok.Secret, nil)
+		if afterSuper.Code != http.StatusOK {
+			t.Fatalf("history after supersede: %d %s", afterSuper.Code, afterSuper.Body.String())
+		}
+		mustDecode(t, afterSuper.Body, &page)
+		mainCount := 0
+		for _, it := range page.Items {
+			if it.RunID == mainRun.ID {
+				mainCount++
+				if it.Status != "failed" {
+					t.Fatalf("superseded history status: want failed, got %s", it.Status)
+				}
+			}
+		}
+		if mainCount != 1 {
+			t.Fatalf("want exactly 1 current history entry for mainRun, got %d", mainCount)
+		}
+	})
+
+	t.Run("soft_deleted_project_case_history_404", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.visibility.soft_deleted_project_case_history_404")
+		mustJSON(t, mux, http.MethodPost, "/v1/projects", admin.Secret, map[string]any{"key": "GONE", "name": "Gone Vis"})
+		goneCase := mustCreateCase(t, mux, rwTok.Secret, "GONE", map[string]any{
+			"title": "Gone hist case", "status": "active",
+		})
+		run := mustJSON(t, mux, http.MethodPost, "/v1/projects/GONE/runs", rwTok.Secret, map[string]any{
+			"name": "gone-hist", "source": "manual", "case_ids": []string{goneCase.ID},
+		})
+		if run.Code != http.StatusCreated {
+			t.Fatalf("create gone run: %d %s", run.Code, run.Body.String())
+		}
+		var goneRun struct {
+			ID string `json:"id"`
+		}
+		mustDecode(t, run.Body, &goneRun)
+		mustJSON(t, mux, http.MethodPost, "/v1/runs/"+goneRun.ID+"/results", rwTok.Secret, map[string]any{
+			"case_id": goneCase.ID, "status": "passed",
+		})
+
+		liveHist := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+goneCase.Code+"/history", roTok.Secret, nil)
+		if liveHist.Code != http.StatusOK {
+			t.Fatalf("live history: %d %s", liveHist.Code, liveHist.Body.String())
+		}
+
+		del := mustJSON(t, mux, http.MethodDelete, "/v1/projects/GONE", admin.Secret, nil)
+		if del.Code != http.StatusNoContent {
+			t.Fatalf("delete project: %d %s", del.Code, del.Body.String())
+		}
+
+		goneCaseGet := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+goneCase.Code, roTok.Secret, nil)
+		if goneCaseGet.Code != http.StatusNotFound {
+			t.Fatalf("soft-deleted project get case: got %d, want 404", goneCaseGet.Code)
+		}
+		goneHist := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+goneCase.Code+"/history", roTok.Secret, nil)
+		if goneHist.Code != http.StatusNotFound {
+			t.Fatalf("soft-deleted project case history: got %d, want 404 (%s)", goneHist.Code, goneHist.Body.String())
+		}
 	})
 
 	t.Run("TC-TMS-46_failing_tests_latest", func(t *testing.T) {
