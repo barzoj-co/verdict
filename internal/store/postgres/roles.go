@@ -124,9 +124,9 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
 			}
 		}
 	}
-	// USAGE is always required. CREATE is needed only for ALTER FUNCTION ... OWNER TO
-	// during migration 005; that migration revokes CREATE after ownership transfer.
-	// Do not re-grant CREATE on every boot once 005 has applied.
+	// USAGE is always required. CREATE is needed while auth helper migrations run:
+	// 005 ALTER FUNCTION ... OWNER TO, and 006 SET ROLE + CREATE OR REPLACE.
+	// Do not re-grant CREATE on every boot once that chain has finished.
 	needCreate, err := helperRolesNeedSchemaCreate(ctx, pool)
 	if err != nil {
 		return err
@@ -153,8 +153,8 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// helperRolesNeedSchemaCreate is true until 005_auth_audit.sql has transferred
-// SECURITY DEFINER ownership (which requires the new owner to have CREATE on public).
+// helperRolesNeedSchemaCreate is true until the auth-helper migration chain that
+// requires schema CREATE on the helper roles has finished (currently through 006).
 func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 	var hasTable bool
 	if err := pool.QueryRow(ctx, `
@@ -171,9 +171,9 @@ func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool,
 	var applied bool
 	if err := pool.QueryRow(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM schema_migrations WHERE version = '005_auth_audit.sql'
+			SELECT 1 FROM schema_migrations WHERE version = '006_auth_audit_lock.sql'
 		)`).Scan(&applied); err != nil {
-		return false, fmt.Errorf("postgres: check migration 005 for helper CREATE: %w", err)
+		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
 	}
 	return !applied, nil
 }

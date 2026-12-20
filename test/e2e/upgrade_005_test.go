@@ -110,6 +110,10 @@ func TestAuthAuditUpgradeFromT01(t *testing.T) {
 	if err := postgres.MigrateNamed(ctx, migratorDSN, []string{"005_auth_audit.sql"}); err != nil {
 		t.Fatalf("apply 005 as verdict_migrator: %v", err)
 	}
+	// 006 replaces operator_create_tenant while SET ROLE verdict_operator (needs CREATE).
+	if err := postgres.MigrateNamed(ctx, migratorDSN, []string{"006_auth_audit_lock.sql"}); err != nil {
+		t.Fatalf("apply 006 as verdict_migrator: %v", err)
+	}
 
 	var actorType string
 	var projectIDs []uuid.UUID

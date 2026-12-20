@@ -139,8 +139,8 @@ $$;
 REVOKE ALL ON FUNCTION lookup_api_token_by_hash(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION lookup_api_token_by_hash(TEXT) TO verdict_app;
 ALTER FUNCTION lookup_api_token_by_hash(TEXT) OWNER TO verdict_auth;
--- CREATE on public for helpers is revoked by admin EnsureHelperRoles after
--- 005 is recorded (migrator cannot revoke admin-granted schema privileges).
+-- CREATE on public for helpers stays until 006 finishes (SET ROLE replace),
+-- then admin EnsureHelperRoles revokes it (migrator cannot revoke admin grants).
 
 -- last_used_at is updated inside WithTenant once tenant_id is known (no cross-tenant UPDATE helper).
 
