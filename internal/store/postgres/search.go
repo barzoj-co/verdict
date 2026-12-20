@@ -244,113 +244,13 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 
 		rankExpr := `0::float8`
 		if q != "" {
-			qIdx := add(q)
-			prefixIdx := add(prefix)
-			substrIdx := add(substr)
-
-			fuzzyArm := ""
-			fuzzyRank := ""
-			if useFuzzy {
-				// Word-level trigram (<%) on indexed title / automation_key / issue keys.
-				// Fuzzy-only hits keep a low continuous score so exact/FTS/ILIKE stay above.
-				titleFuzzy := fuzzyWordMatchSQL(qIdx, "tc.title")
-				autoFuzzy := fuzzyWordMatchSQL(qIdx, "tc.automation_key")
-				issueFuzzy := fuzzyWordMatchSQL(qIdx, "ilz.external_key")
-				issueRankFuzzy := fuzzyWordMatchSQL(qIdx, "ilzr.external_key")
-				fuzzyArm = fmt.Sprintf(`
-				OR %s
-				OR (tc.automation_key IS NOT NULL AND %s)
-				OR EXISTS (
-					SELECT 1 FROM issue_links ilz
-					WHERE ilz.tenant_id = tc.tenant_id
-					  AND ilz.test_case_id = tc.id
-					  AND ilz.deleted_at IS NULL
-					  AND %s
-				)`, titleFuzzy, autoFuzzy, issueFuzzy)
-				fuzzyRank = fmt.Sprintf(`
-				+ CASE
-					WHEN %s THEN word_similarity($%d, tc.title) * 0.05
-					ELSE 0
-				  END
-				+ CASE
-					WHEN tc.automation_key IS NOT NULL AND %s
-					THEN word_similarity($%d, tc.automation_key) * 0.04
-					ELSE 0
-				  END
-				+ CASE
-					WHEN EXISTS (
-						SELECT 1 FROM issue_links ilzr
-						WHERE ilzr.tenant_id = tc.tenant_id
-						  AND ilzr.test_case_id = tc.id
-						  AND ilzr.deleted_at IS NULL
-						  AND %s
-					) THEN 0.04
-					ELSE 0
-				  END`, titleFuzzy, qIdx, autoFuzzy, qIdx, issueRankFuzzy)
+			idx := caseSearchQIndexes{
+				Q:      add(q),
+				Prefix: add(prefix),
+				Substr: add(substr),
 			}
-
-			filter += fmt.Sprintf(`
-			  AND (
-				(
-				  length(plainto_tsquery('simple', $%d)::text) > 0
-				  AND (tc.search_tsv || COALESCE(issue_keys.tsv, ''::tsvector)) @@ plainto_tsquery('simple', $%d)
-				)
-				OR tc.code ILIKE $%d ESCAPE '\'
-				OR (tc.automation_key IS NOT NULL AND tc.automation_key ILIKE $%d ESCAPE '\')
-				OR tc.title ILIKE $%d ESCAPE '\'
-				OR COALESCE(array_to_string(tc.tags, ' '), '') ILIKE $%d ESCAPE '\'
-				OR tc.preconditions ILIKE $%d ESCAPE '\'
-				OR tc.expected_result ILIKE $%d ESCAPE '\'
-				OR tc.description ILIKE $%d ESCAPE '\'
-				OR tc.steps::text ILIKE $%d ESCAPE '\'
-				OR EXISTS (
-					SELECT 1 FROM issue_links ilm
-					WHERE ilm.tenant_id = tc.tenant_id
-					  AND ilm.test_case_id = tc.id
-					  AND ilm.deleted_at IS NULL
-					  AND (
-						lower(ilm.external_key) = lower($%d)
-						OR ilm.external_key ILIKE $%d ESCAPE '\'
-					  )
-				)
-				%s
-			  )`, qIdx, qIdx, prefixIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, qIdx, prefixIdx, fuzzyArm)
-
-			rankExpr = fmt.Sprintf(`(
-				COALESCE(
-					ts_rank_cd(
-						tc.search_tsv || COALESCE(issue_keys.tsv, ''::tsvector),
-						plainto_tsquery('simple', $%d)
-					),
-					0
-				)
-				+ CASE
-					WHEN lower(tc.code) = lower($%d) THEN 100
-					WHEN tc.code ILIKE $%d ESCAPE '\' THEN 80
-					ELSE 0
-				  END
-				+ CASE
-					WHEN tc.automation_key IS NOT NULL AND lower(tc.automation_key) = lower($%d) THEN 70
-					WHEN tc.automation_key IS NOT NULL AND tc.automation_key ILIKE $%d ESCAPE '\' THEN 50
-					ELSE 0
-				  END
-				+ CASE
-					WHEN EXISTS (
-						SELECT 1 FROM issue_links ilr
-						WHERE ilr.tenant_id = tc.tenant_id
-						  AND ilr.test_case_id = tc.id
-						  AND ilr.deleted_at IS NULL
-						  AND (
-							lower(ilr.external_key) = lower($%d)
-							OR ilr.external_key ILIKE $%d ESCAPE '\'
-						  )
-					) THEN 70
-					ELSE 0
-				  END
-				+ CASE WHEN tc.title ILIKE $%d ESCAPE '\' THEN 40 ELSE 0 END
-				+ CASE WHEN COALESCE(array_to_string(tc.tags, ' '), '') ILIKE $%d ESCAPE '\' THEN 20 ELSE 0 END
-				%s
-			)`, qIdx, qIdx, prefixIdx, qIdx, substrIdx, qIdx, prefixIdx, substrIdx, substrIdx, fuzzyRank)
+			filter += buildCaseSearchMatchSQL(idx, useFuzzy)
+			rankExpr = buildCaseSearchRankSQL(idx, useFuzzy)
 		}
 
 		orderBy := `tc.updated_at DESC, tc.id DESC`
@@ -474,13 +374,7 @@ func (s *Store) SearchSuites(ctx context.Context, tenantID uuid.UUID, p SearchSu
 			filter += fmt.Sprintf(` AND ts.project_id = $%d`, idx)
 		}
 		if q != "" {
-			prefixIdx := add(prefix)
-			substrIdx := add(substr)
-			filter += fmt.Sprintf(`
-			  AND (
-				ts.code ILIKE $%d ESCAPE '\'
-				OR ts.name ILIKE $%d ESCAPE '\'
-			  )`, prefixIdx, substrIdx)
+			filter += buildSuiteSearchMatchSQL(add(prefix), add(substr))
 		}
 
 		if cur, ok := decodeSearchCursor(p.Cursor); ok {
