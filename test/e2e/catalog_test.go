@@ -562,6 +562,18 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		type raceResult struct {
 			code int
 			body []byte
+			err  error
+		}
+		bodies := make([][]byte, racers)
+		for i := 0; i < racers; i++ {
+			b, err := json.Marshal(map[string]any{
+				"version": raceSeed.Version,
+				"title":   fmt.Sprintf("CAS winner-%d", i),
+			})
+			if err != nil {
+				t.Fatalf("cas race marshal %d: %v", i, err)
+			}
+			bodies[i] = b
 		}
 		results := make([]raceResult, racers)
 		var raceWG sync.WaitGroup
@@ -572,10 +584,15 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 			go func() {
 				defer raceWG.Done()
 				<-startBarrier
-				title := fmt.Sprintf("CAS winner-%d", i)
-				rec := mustJSON(t, mux, http.MethodPatch, "/v1/test-cases/"+raceSeed.Code, rwTok.Secret, map[string]any{
-					"version": raceSeed.Version, "title": title,
-				})
+				req, err := http.NewRequest(http.MethodPatch, "/v1/test-cases/"+raceSeed.Code, bytes.NewReader(bodies[i]))
+				if err != nil {
+					results[i] = raceResult{err: err}
+					return
+				}
+				req.Header.Set("Authorization", "Bearer "+rwTok.Secret)
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
 				results[i] = raceResult{code: rec.Code, body: append([]byte(nil), rec.Body.Bytes()...)}
 			}()
 		}
@@ -586,6 +603,9 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		var winningTitle string
 		var winningVersion int
 		for i, r := range results {
+			if r.err != nil {
+				t.Fatalf("cas race request %d: %v", i, r.err)
+			}
 			switch r.code {
 			case http.StatusOK:
 				winners++
@@ -617,6 +637,9 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 				}
 				if problem.Status != http.StatusConflict {
 					t.Fatalf("cas conflict status field: got %d", problem.Status)
+				}
+				if problem.Type == "" {
+					t.Fatalf("cas conflict missing type: %s", r.body)
 				}
 				if problem.Title == "" {
 					t.Fatalf("cas conflict missing title: %s", r.body)

@@ -19,7 +19,7 @@ const storePostgresImport = "github.com/barzoj-co/verdict/internal/store/postgre
 
 // httpTransportPackageRoots are production packages that speak HTTP/MCP or encode
 // API payloads. They must depend on internal/service (and auth), never the
-// Postgres driver (ENG-PRIN-3). include any future internal/http/... here.
+// Postgres driver (ENG-PRIN-3). Include any future internal/http/... here.
 var httpTransportPackageRoots = []string{
 	"internal/server",
 	"internal/transport",
