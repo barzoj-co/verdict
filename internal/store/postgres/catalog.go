@@ -782,12 +782,16 @@ func (s *Store) ListTestCases(ctx context.Context, tenantID, projectID uuid.UUID
 		if p.SuiteID != nil {
 			suiteIdx := len(args) + 1
 			if p.IncludeDescendants {
+				// Match GetSuiteSubtree / ListSuites: skip soft-deleted suites unless include_deleted.
 				filter += fmt.Sprintf(`
 			  AND tc.suite_id IN (
 				WITH RECURSIVE tree AS (
-					SELECT id FROM test_suites WHERE id = $%d
+					SELECT s.id FROM test_suites s
+					WHERE s.id = $%d AND ($2 OR s.deleted_at IS NULL)
 					UNION ALL
-					SELECT c.id FROM test_suites c JOIN tree t ON c.parent_id = t.id
+					SELECT c.id FROM test_suites c
+					JOIN tree t ON c.parent_id = t.id
+					WHERE ($2 OR c.deleted_at IS NULL)
 				)
 				SELECT id FROM tree
 			  )`, suiteIdx)

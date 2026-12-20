@@ -53,7 +53,8 @@ Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` c
 
 - **Projects:** key `^[A-Z][A-Z0-9]{1,9}$`; duplicate active key in a tenant → `409`; soft delete via `deleted_at`/`deleted_by`; `include_deleted=true` is admin-only.
 - **Suites:** nestable via optional `parent_id`; server-assigned immutable codes `TS-<KEY>-<n>` from atomic `projects.suite_seq`; cycle detection on reparent → `400`; soft delete rejected with `409` when non-deleted child suites or cases exist; codes never reused.
-- **Cases:** optional `suite_id` (nullable after migration `007`); server-assigned immutable codes `TC-<KEY>-<n>` from atomic `projects.case_seq`; ordered `steps` JSONB; status `active|draft|deprecated`; optional case-sensitive `automation_key` unique per project among non-deleted rows; tags trimmed/deduplicated; optimistic concurrency via body `version` and/or `If-Match` (stale → `409`/`412`); each create/update appends `test_case_revisions` and `audit_log` in the same tenant transaction. Soft-deleted cases stay readable by ID/code with `include_deleted=true` (admin). **No `requirement_refs`** anywhere in TypeSpec, Go, or DB.
+- **Cases:** optional `suite_id` (nullable after migration `007`); server-assigned immutable codes `TC-<KEY>-<n>` from atomic `projects.case_seq`; ordered `steps` JSONB; status `active|draft|deprecated`; optional case-sensitive `automation_key` unique per project while set (partial unique index `test_cases_automation_key_uidx` from migration `008` — soft delete does **not** free the key; only an explicit `PATCH` that clears `automation_key` to `NULL` frees it for reuse); tags trimmed/deduplicated; optimistic concurrency via body `version` and/or `If-Match` (stale → `409`/`412`); each create/update appends `test_case_revisions` and `audit_log` in the same tenant transaction. Soft-deleted cases stay readable by ID/code with `include_deleted=true` (admin); `GET .../revisions` remains available after soft delete. **No `requirement_refs`** anywhere in TypeSpec, Go, or DB.
+- **Project-scoped tokens:** optional `project_ids` deny → `404` on project/suite/case access outside the allowlist; `CreateProject` with a non-empty `project_ids` restriction → `403`.
 
 Suite/case path parameters accept UUID or human code (`suiteRef` / `caseRef`).
 
@@ -94,7 +95,7 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete)
 - `projects` — per-tenant keys; `suite_seq` / `case_seq` monotonic counters
 - `test_suites` — nestable tree; codes `TS-<KEY>-<n>`
-- `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `steps` JSONB; `current_revision`; no `requirement_refs`
+- `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; `current_revision`; no `requirement_refs`
 - `test_case_revisions` — append-only JSON snapshots
 - `issue_links`, `test_runs`, `test_run_expected_cases`, `ci_ingests`, `test_results`, `unmapped_results` — present from T-01 (no public CRUD yet beyond schema)
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`

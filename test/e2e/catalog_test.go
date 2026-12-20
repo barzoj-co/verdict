@@ -53,6 +53,7 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 	ciTok := createToken(t, mux, adminA.Secret, map[string]any{
 		"name": "ci", "actor_type": "ci", "scopes": []string{"ci:ingest"},
 	})
+	var projectScopedSecret string
 
 	t.Run("projects_crud_and_validation", func(t *testing.T) {
 		for _, bad := range []string{"a", "TOOLONGKEY1", "Bad-Key", "1ABC", "ab"} {
@@ -145,6 +146,29 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		if ok.Code != http.StatusOK {
 			t.Fatalf("restricted get own project: got %d", ok.Code)
 		}
+		createDenied := mustJSON(t, mux, http.MethodPost, "/v1/projects", restricted.Secret, map[string]any{
+			"key": "WEB", "name": "Web",
+		})
+		if createDenied.Code != http.StatusForbidden {
+			t.Fatalf("project-scoped create project: got %d %s", createDenied.Code, createDenied.Body.String())
+		}
+
+		// Keep a live project + token for suite/case allowlist checks in later subtests.
+		scopeProj := mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{
+			"key": "SCOPE", "name": "Scoped only",
+		})
+		if scopeProj.Code != http.StatusCreated {
+			t.Fatalf("create SCOPE: %d %s", scopeProj.Code, scopeProj.Body.String())
+		}
+		var scopeProjBody struct {
+			ID string `json:"id"`
+		}
+		mustDecode(t, scopeProj.Body, &scopeProjBody)
+		scopedTok := createToken(t, mux, adminA.Secret, map[string]any{
+			"name": "scope-only", "actor_type": "human", "scopes": []string{"admin"},
+			"project_ids": []string{scopeProjBody.ID},
+		})
+		projectScopedSecret = scopedTok.Secret
 
 		del := mustJSON(t, mux, http.MethodDelete, "/v1/projects/ANDR", adminA.Secret, nil)
 		if del.Code != http.StatusNoContent {
@@ -233,6 +257,24 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		byCode := mustJSON(t, mux, http.MethodGet, "/v1/suites/"+childBody.Code, roTok.Secret, nil)
 		if byID.Code != http.StatusOK || byCode.Code != http.StatusOK {
 			t.Fatalf("lookup suite id/code: %d / %d", byID.Code, byCode.Code)
+		}
+
+		if projectScopedSecret == "" {
+			t.Fatal("projectScopedSecret not set")
+		}
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   map[string]any
+		}{
+			{http.MethodGet, "/v1/suites/" + rootBody.Code, nil},
+			{http.MethodPatch, "/v1/suites/" + rootBody.Code, map[string]any{"name": "Nope"}},
+			{http.MethodDelete, "/v1/suites/" + rootBody.Code, nil},
+		} {
+			denied := mustJSON(t, mux, tc.method, tc.path, projectScopedSecret, tc.body)
+			if denied.Code != http.StatusNotFound {
+				t.Fatalf("project-scoped %s suite: got %d %s", tc.method, denied.Code, denied.Body.String())
+			}
 		}
 
 		delRoot := mustJSON(t, mux, http.MethodDelete, "/v1/suites/"+rootBody.Code, rwTok.Secret, nil)
@@ -351,6 +393,29 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 			t.Fatalf("automation_key other project: %d %s", otherProj.Code, otherProj.Body.String())
 		}
 
+		// REQ-CAT-009 AC3: soft delete keeps automation_key reserved.
+		held := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "held key", "automation_key": "e2e.catalog.reserved",
+		})
+		if held.Code != http.StatusCreated {
+			t.Fatalf("held key create: %d %s", held.Code, held.Body.String())
+		}
+		var heldBody struct {
+			Code string `json:"code"`
+		}
+		mustDecode(t, held.Body, &heldBody)
+		heldDel := mustJSON(t, mux, http.MethodDelete, "/v1/test-cases/"+heldBody.Code, rwTok.Secret, nil)
+		if heldDel.Code != http.StatusNoContent {
+			t.Fatalf("held key delete: %d %s", heldDel.Code, heldDel.Body.String())
+		}
+		heldReuse := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "steal key", "automation_key": "e2e.catalog.reserved",
+		})
+		if heldReuse.Code != http.StatusConflict {
+			t.Fatalf("automation_key after soft delete: %d %s", heldReuse.Code, heldReuse.Body.String())
+		}
+
+		// REQ-CAT-006 AC3: clearing via PATCH frees the key.
 		clear := mustJSON(t, mux, http.MethodPatch, "/v1/test-cases/"+caseBody.Code, rwTok.Secret, map[string]any{
 			"version": caseBody.Version, "automation_key": "",
 		})
@@ -380,6 +445,24 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 			Version int `json:"version"`
 		}
 		mustDecode(t, got.Body, &gotBody)
+
+		if projectScopedSecret == "" {
+			t.Fatal("projectScopedSecret not set")
+		}
+		for _, tc := range []struct {
+			method string
+			path   string
+			body   map[string]any
+		}{
+			{http.MethodGet, "/v1/test-cases/" + caseBody.Code, nil},
+			{http.MethodPatch, "/v1/test-cases/" + caseBody.Code, map[string]any{"version": gotBody.Version, "title": "Nope"}},
+			{http.MethodDelete, "/v1/test-cases/" + caseBody.Code, nil},
+		} {
+			denied := mustJSON(t, mux, tc.method, tc.path, projectScopedSecret, tc.body)
+			if denied.Code != http.StatusNotFound {
+				t.Fatalf("project-scoped %s case: got %d %s", tc.method, denied.Code, denied.Body.String())
+			}
+		}
 
 		stale := mustJSON(t, mux, http.MethodPatch, "/v1/test-cases/"+caseBody.Code, rwTok.Secret, map[string]any{
 			"version": 1, "title": "stale",
@@ -425,6 +508,19 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		listed := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases", roTok.Secret, nil)
 		if listed.Code != http.StatusOK || strings.Contains(listed.Body.String(), caseBody.Code) {
 			t.Fatalf("deleted case in default list: %s", listed.Body.String())
+		}
+		revsAfterDel := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+caseBody.Code+"/revisions", roTok.Secret, nil)
+		if revsAfterDel.Code != http.StatusOK {
+			t.Fatalf("revisions after soft delete: %d %s", revsAfterDel.Code, revsAfterDel.Body.String())
+		}
+		if !strings.Contains(revsAfterDel.Body.String(), `"revision":1`) || !strings.Contains(revsAfterDel.Body.String(), fmt.Sprintf(`"revision":%d`, patched.Version)) {
+			t.Fatalf("revisions after soft delete content: %s", revsAfterDel.Body.String())
+		}
+		for _, secret := range []string{roTok.Secret, rwTok.Secret} {
+			denyInc := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+caseBody.Code+"?include_deleted=true", secret, nil)
+			if denyInc.Code != http.StatusForbidden {
+				t.Fatalf("non-admin include_deleted: got %d %s", denyInc.Code, denyInc.Body.String())
+			}
 		}
 		inc := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+caseBody.Code+"?include_deleted=true", adminA.Secret, nil)
 		if inc.Code != http.StatusOK || !strings.Contains(inc.Body.String(), "deleted_at") {

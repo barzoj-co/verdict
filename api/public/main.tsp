@@ -199,7 +199,7 @@ model UpdateProjectRequest {
 @post
 @operationId("createProject")
 @summary("Create project")
-@doc("Create a project. Requires admin scope. Duplicate key in the same tenant returns 409.")
+@doc("Create a project. Requires admin scope with no project_ids restriction (project-scoped tokens return 403). Duplicate key in the same tenant returns 409.")
 op createProject(@body body: CreateProjectRequest): {
   @statusCode statusCode: 201;
   @body body: Project;
@@ -541,7 +541,7 @@ model CreateTestCaseRequest {
   @doc("Status (default active).")
   status?: TestCaseStatus;
 
-  @doc("Optional automation key (unique per project).")
+  @doc("Optional automation key (unique per project while set). Soft delete keeps the key reserved; only clearing via PATCH frees it.")
   automation_key?: string;
 
   @doc("Tags (trimmed, empty dropped, deduplicated).")
@@ -578,7 +578,7 @@ model UpdateTestCaseRequest {
   @doc("Status.")
   status?: TestCaseStatus;
 
-  @doc("Automation key; empty string clears and frees the key for reuse.")
+  @doc("Automation key; empty string clears to NULL and frees the key for reuse (REQ-CAT-006). Soft delete alone does not free a set key (REQ-CAT-009).")
   automation_key?: string;
 
   @doc("Tags (trimmed, empty dropped, deduplicated).")
@@ -703,7 +703,7 @@ op getTestCase(
 @get
 @operationId("listTestCaseRevisions")
 @summary("List test case revisions")
-@doc("Read-only ordered list of append-only test_case_revisions. Requires agent:ro, agent:rw, or admin.")
+@doc("Read-only ordered list of append-only test_case_revisions. Remains available after the case is soft-deleted. Requires agent:ro, agent:rw, or admin.")
 op listTestCaseRevisions(
   @path
   @doc("Case UUID or TC-<KEY>-<n> code.")

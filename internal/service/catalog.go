@@ -107,6 +107,10 @@ func (s *CatalogService) CreateProject(ctx context.Context, p *auth.Principal, k
 	if err := requireAdmin(p); err != nil {
 		return nil, err
 	}
+	// Project-scoped tokens must not create projects outside their allowlist.
+	if len(p.ProjectIDs) > 0 {
+		return nil, ErrForbidden
+	}
 	key = strings.TrimSpace(key)
 	name = strings.TrimSpace(name)
 	if !projectKeyPattern.MatchString(key) {
@@ -493,10 +497,7 @@ func (s *CatalogService) ListTestCaseRevisions(ctx context.Context, p *auth.Prin
 	if !p.AllowedProject(tc.ProjectID) {
 		return nil, ErrNotFound
 	}
-	// Non-admin cannot read revisions of soft-deleted cases via default path when deleted.
-	if tc.DeletedAt != nil && !p.CanAdminTenant() {
-		return nil, ErrNotFound
-	}
+	// Revision history remains readable after soft delete (append-only audit trail).
 	return s.Store.ListTestCaseRevisions(ctx, p.TenantID, strings.TrimSpace(caseRef))
 }
 

@@ -279,6 +279,9 @@ func TestCatalogServiceFull(t *testing.T) {
 		TenantID: admin.TenantID, Name: "r", ActorType: auth.ActorHuman,
 		Scopes: []auth.Scope{auth.ScopeAdmin}, ProjectIDs: []uuid.UUID{uuid.New()},
 	}
+	if _, err := svc.CreateProject(ctx, restricted, "WEB", "Web", nil); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("project-scoped create project: %v", err)
+	}
 	if _, err := svc.GetProject(ctx, restricted, "TMS", false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("restricted: %v", err)
 	}

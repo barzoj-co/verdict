@@ -291,7 +291,7 @@ model TestCase {
   @doc("Lifecycle status.")
   status: TestCaseStatus;
 
-  @doc("Optional automation key (unique per project when set).")
+  @doc("Optional automation key (unique per project when set; remains reserved after soft delete until cleared via PATCH).")
   automation_key?: string;
 
   @doc("Normalized tags.")

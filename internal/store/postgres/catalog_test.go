@@ -201,6 +201,26 @@ func TestCatalogStoreProjectsSuitesCases(t *testing.T) {
 		t.Fatalf("list descendants cases: %#v err=%v", listedDesc, err)
 	}
 
+	// REQ-CAT-009 AC3: soft delete keeps automation_key reserved.
+	heldKey := "e2e.reserved"
+	held, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "Held", Priority: "medium", Status: "active",
+		AutomationKey: &heldKey, CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatalf("held case: %v", err)
+	}
+	if err := store.DeleteTestCase(ctx, tenantID, held.ID, actor, actorType); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, Title: "Steal", Priority: "medium", Status: "active",
+		AutomationKey: &heldKey, CreatedBy: actor,
+	}, actor, actorType)
+	if !errors.Is(err, postgres.ErrConflict) {
+		t.Fatalf("automation_key after soft delete: %v", err)
+	}
+
 	title := "Case v2"
 	var clearKey *string
 	updated, err := store.UpdateTestCase(ctx, tenantID, tc.ID, postgres.UpdateTestCaseInput{
