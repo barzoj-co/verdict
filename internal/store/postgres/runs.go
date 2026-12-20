@@ -380,14 +380,14 @@ func (s *Store) ListTestRuns(ctx context.Context, tenantID, projectID uuid.UUID,
 			  AND ($2 = '' OR tr.git_branch = $2)
 			  AND ($3 = '' OR tr.source = $3)
 			  AND ($4 = '' OR tr.status = $4)`
-		if p.Cursor != "" {
-			if id, err := uuid.Parse(p.Cursor); err == nil {
-				var createdAt time.Time
-				if err := tx.QueryRow(ctx, `SELECT created_at FROM test_runs WHERE id = $1`, id).Scan(&createdAt); err == nil {
-					args = append(args, createdAt, id)
-					filter += fmt.Sprintf(` AND (tr.created_at, tr.id) < ($%d, $%d)`, len(args)-1, len(args))
-				}
-			}
+		var createdAt time.Time
+		id, ok, err := ResolveUUIDCursor(ctx, tx, p.Cursor, `SELECT created_at FROM test_runs WHERE id = $1`, &createdAt)
+		if err != nil {
+			return err
+		}
+		if ok {
+			args = append(args, createdAt, id)
+			filter += fmt.Sprintf(` AND (tr.created_at, tr.id) < ($%d, $%d)`, len(args)-1, len(args))
 		}
 		limitIdx := len(args) + 1
 		query := `
@@ -666,14 +666,14 @@ func (s *Store) ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, 
 			  ON exp.tenant_id = trs.tenant_id AND exp.run_id = trs.run_id AND exp.test_case_id = trs.test_case_id
 			WHERE trs.run_id = $1
 			  AND ($2 OR trs.is_current)`
-		if p.Cursor != "" {
-			if id, err := uuid.Parse(p.Cursor); err == nil {
-				var createdAt time.Time
-				if err := tx.QueryRow(ctx, `SELECT created_at FROM test_results WHERE id = $1`, id).Scan(&createdAt); err == nil {
-					args = append(args, createdAt, id)
-					filter += fmt.Sprintf(` AND (trs.created_at, trs.id) < ($%d, $%d)`, len(args)-1, len(args))
-				}
-			}
+		var createdAt time.Time
+		id, ok, err := ResolveUUIDCursor(ctx, tx, p.Cursor, `SELECT created_at FROM test_results WHERE id = $1`, &createdAt)
+		if err != nil {
+			return err
+		}
+		if ok {
+			args = append(args, createdAt, id)
+			filter += fmt.Sprintf(` AND (trs.created_at, trs.id) < ($%d, $%d)`, len(args)-1, len(args))
 		}
 		limitIdx := len(args) + 1
 		query := `

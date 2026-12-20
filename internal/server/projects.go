@@ -16,7 +16,7 @@ func (a *PublicAPI) CreateProject(ctx context.Context, request publicapi.CreateP
 		return publicapi.CreateProject401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Catalog == nil || request.Body == nil {
-		return publicapi.CreateProject400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateProject400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	out, err := a.Catalog.CreateProject(ctx, p, request.Body.Key, request.Body.Name, request.Body.Description)
 	if errors.Is(err, service.ErrUnauthorized) {
@@ -26,10 +26,10 @@ func (a *PublicAPI) CreateProject(ctx context.Context, request publicapi.CreateP
 		return publicapi.CreateProject403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateProject400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateProject400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrConflict) {
-		return publicapi.CreateProject409JSONResponse(problem("Conflict", 409)), nil
+		return publicapi.CreateProject409JSONResponse(problemDetail("Conflict", 409, err)), nil
 	}
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func (a *PublicAPI) UpdateProject(ctx context.Context, request publicapi.UpdateP
 		return publicapi.UpdateProject401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Catalog == nil || request.Body == nil {
-		return publicapi.UpdateProject400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateProject400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	out, err := a.Catalog.UpdateProject(ctx, p, request.ProjectKey, request.Body.Name, request.Body.Description)
 	if errors.Is(err, service.ErrUnauthorized) {
@@ -107,7 +107,7 @@ func (a *PublicAPI) UpdateProject(ctx context.Context, request publicapi.UpdateP
 		return publicapi.UpdateProject403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.UpdateProject400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateProject400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.UpdateProject404JSONResponse(problem("Not Found", 404)), nil

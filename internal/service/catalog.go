@@ -96,6 +96,8 @@ func mapStoreErr(err error) error {
 		return ErrNotFound
 	case errors.Is(err, postgres.ErrConflict), errors.Is(err, postgres.ErrVersionConflict):
 		return ErrConflict
+	case errors.Is(err, postgres.ErrInvalidCursor):
+		return fmt.Errorf("%w: invalid or unknown pagination cursor", ErrInvalid)
 	case errors.Is(err, postgres.ErrInvalidRef):
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	default:
@@ -428,13 +430,7 @@ func (s *CatalogService) CreateTestCase(ctx context.Context, p *auth.Principal, 
 	if in.ExpectedResult != nil {
 		expected = *in.ExpectedResult
 	}
-	var autoKey *string
-	if in.AutomationKey != nil {
-		k := *in.AutomationKey
-		if k != "" {
-			autoKey = &k
-		}
-	}
+	autoKey := normalizeAutomationKey(in.AutomationKey)
 	tags := normalizeTags(in.Tags)
 	steps := in.Steps
 	if steps == nil {
@@ -600,14 +596,8 @@ func (s *CatalogService) UpdateTestCase(ctx context.Context, p *auth.Principal, 
 		storeIn.Tags = &tags
 	}
 	if in.AutomationKey != nil {
-		if *in.AutomationKey == "" {
-			var nilStr *string
-			storeIn.AutomationKey = &nilStr
-		} else {
-			k := *in.AutomationKey
-			kp := &k
-			storeIn.AutomationKey = &kp
-		}
+		trimmed := normalizeAutomationKey(in.AutomationKey)
+		storeIn.AutomationKey = &trimmed
 	}
 	if in.SuiteRef != nil {
 		ref := strings.TrimSpace(*in.SuiteRef)
@@ -693,6 +683,18 @@ func normalizeTags(in []string) []string {
 		return []string{}
 	}
 	return out
+}
+
+// normalizeAutomationKey trims whitespace; blank/whitespace-only becomes nil (NULL).
+func normalizeAutomationKey(in *string) *string {
+	if in == nil {
+		return nil
+	}
+	k := strings.TrimSpace(*in)
+	if k == "" {
+		return nil
+	}
+	return &k
 }
 
 func resolveExpectedVersion(body *int, ifMatch *string) (int, bool, error) {

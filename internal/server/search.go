@@ -59,7 +59,7 @@ func (a *PublicAPI) SearchTestCases(ctx context.Context, request publicapi.Searc
 		return publicapi.SearchTestCases403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.SearchTestCases400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.SearchTestCases400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.SearchTestCases404JSONResponse(problem("Not Found", 404)), nil
@@ -111,7 +111,7 @@ func (a *PublicAPI) SearchSuites(ctx context.Context, request publicapi.SearchSu
 		return publicapi.SearchSuites403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.SearchSuites400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.SearchSuites400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.SearchSuites404JSONResponse(problem("Not Found", 404)), nil

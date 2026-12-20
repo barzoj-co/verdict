@@ -168,6 +168,9 @@ op listAuditLog(
   @statusCode statusCode: 200;
   @body body: CursorPage<AuditEntry>;
 } | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
   @statusCode statusCode: 401;
   @body body: ProblemDetails;
 } | {
@@ -897,7 +900,7 @@ op deleteIssueLink(
 @doc("Cursor pagination for search endpoints (higher max than catalog lists).")
 model SearchCursorPageParams {
   @query
-  @doc("Opaque cursor from a previous page's next_cursor.")
+  @doc("Opaque cursor from a previous page's next_cursor. A non-empty invalid or unknown cursor returns 400.")
   cursor?: string;
 
   @query
@@ -1272,6 +1275,9 @@ op listTestResults(
   @statusCode statusCode: 200;
   @body body: CursorPage<TestResult>;
 } | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
   @statusCode statusCode: 401;
   @body body: ProblemDetails;
 } | {
@@ -1406,6 +1412,9 @@ op listUnmappedResults(
 ): {
   @statusCode statusCode: 200;
   @body body: CursorPage<UnmappedResult>;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
 } | {
   @statusCode statusCode: 401;
   @body body: ProblemDetails;

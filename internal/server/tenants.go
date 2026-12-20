@@ -17,17 +17,17 @@ func (a *OperatorAPI) CreateTenant(ctx context.Context, request operatorapi.Crea
 		return operatorapi.CreateTenant401JSONResponse(operatorProblem("Unauthorized", 401)), nil
 	}
 	if a.Auth == nil || request.Body == nil {
-		return operatorapi.CreateTenant400JSONResponse(operatorProblem("Bad Request", 400)), nil
+		return operatorapi.CreateTenant400JSONResponse(operatorProblemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	res, err := a.Auth.CreateTenant(ctx, service.CreateTenantInput{
 		Slug: request.Body.Slug,
 		Name: request.Body.Name,
 	})
 	if errors.Is(err, postgres.ErrConflict) {
-		return operatorapi.CreateTenant409JSONResponse(operatorProblem("Conflict", 409)), nil
+		return operatorapi.CreateTenant409JSONResponse(operatorProblemWithDetail("Conflict", 409, "tenant slug already exists")), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return operatorapi.CreateTenant400JSONResponse(operatorProblem("Bad Request", 400)), nil
+		return operatorapi.CreateTenant400JSONResponse(operatorProblemDetail("Bad Request", 400, err)), nil
 	}
 	if err != nil {
 		return nil, err

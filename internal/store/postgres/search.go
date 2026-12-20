@@ -122,22 +122,22 @@ func encodeSearchCursor(c searchCursor) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func decodeSearchCursor(raw string) (searchCursor, bool) {
+func decodeSearchCursor(raw string) (searchCursor, error) {
 	var c searchCursor
 	if raw == "" {
-		return c, false
+		return c, nil
 	}
 	b, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		return c, false
+		return c, fmt.Errorf("%w", ErrInvalidCursor)
 	}
 	if err := json.Unmarshal(b, &c); err != nil {
-		return c, false
+		return c, fmt.Errorf("%w", ErrInvalidCursor)
 	}
 	if c.ID == uuid.Nil || c.UpdatedAt.IsZero() {
-		return c, false
+		return c, fmt.Errorf("%w", ErrInvalidCursor)
 	}
-	return c, true
+	return c, nil
 }
 
 // SearchTestCases searches live cases with optional q + facets and cursor pagination.
@@ -358,7 +358,14 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 			orderBy = `rank DESC, tc.updated_at DESC, tc.id DESC`
 		}
 
-		if cur, ok := decodeSearchCursor(p.Cursor); ok {
+		if p.Cursor != "" {
+			cur, err := decodeSearchCursor(p.Cursor)
+			if err != nil {
+				return err
+			}
+			if err := RequireVisibleID(ctx, tx, `SELECT id FROM test_cases WHERE id = $1`, cur.ID); err != nil {
+				return err
+			}
 			uIdx := add(cur.UpdatedAt)
 			iIdx := add(cur.ID)
 			if q != "" && cur.Rank != nil {
@@ -483,7 +490,14 @@ func (s *Store) SearchSuites(ctx context.Context, tenantID uuid.UUID, p SearchSu
 			  )`, prefixIdx, substrIdx)
 		}
 
-		if cur, ok := decodeSearchCursor(p.Cursor); ok {
+		if p.Cursor != "" {
+			cur, err := decodeSearchCursor(p.Cursor)
+			if err != nil {
+				return err
+			}
+			if err := RequireVisibleID(ctx, tx, `SELECT id FROM test_suites WHERE id = $1`, cur.ID); err != nil {
+				return err
+			}
 			uIdx := add(cur.UpdatedAt)
 			iIdx := add(cur.ID)
 			filter += fmt.Sprintf(` AND (ts.updated_at, ts.id) < ($%d, $%d)`, uIdx, iIdx)

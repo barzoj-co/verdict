@@ -17,7 +17,7 @@ func (a *PublicAPI) CreateTestRun(ctx context.Context, request publicapi.CreateT
 		return publicapi.CreateTestRun401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Runs == nil || request.Body == nil {
-		return publicapi.CreateTestRun400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateTestRun400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	in := service.CreateTestRunInput{
 		Name:        request.Body.Name,
@@ -145,10 +145,10 @@ func (a *PublicAPI) UpdateTestRun(ctx context.Context, request publicapi.UpdateT
 		return publicapi.UpdateTestRun401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Runs == nil || request.Body == nil {
-		return publicapi.UpdateTestRun400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateTestRun400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	if request.Body.Status != publicapi.Finished {
-		return publicapi.UpdateTestRun400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateTestRun400JSONResponse(problemWithDetail("Bad Request", 400, "status must be finished")), nil
 	}
 	out, err := a.Runs.FinishTestRun(ctx, p, request.RunId)
 	if errors.Is(err, service.ErrUnauthorized) {
@@ -176,7 +176,7 @@ func (a *PublicAPI) SubmitTestResult(ctx context.Context, request publicapi.Subm
 		return publicapi.SubmitTestResult401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Runs == nil || request.Body == nil {
-		return publicapi.SubmitTestResult400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.SubmitTestResult400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	item := mapSubmitBody(*request.Body)
 	out, err := a.Runs.SubmitResults(ctx, p, request.RunId, []service.SubmitResultInput{item})
@@ -196,7 +196,7 @@ func (a *PublicAPI) SubmitTestResult(ctx context.Context, request publicapi.Subm
 		return nil, err
 	}
 	if len(out) == 0 {
-		return publicapi.SubmitTestResult400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.SubmitTestResult400JSONResponse(problemWithDetail("Bad Request", 400, "no result returned")), nil
 	}
 	return publicapi.SubmitTestResult201JSONResponse(mapTestResult(out[0])), nil
 }
@@ -208,7 +208,7 @@ func (a *PublicAPI) SubmitTestResultsBatch(ctx context.Context, request publicap
 		return publicapi.SubmitTestResultsBatch401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Runs == nil || request.Body == nil || len(request.Body.Items) == 0 {
-		return publicapi.SubmitTestResultsBatch400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.SubmitTestResultsBatch400JSONResponse(problemWithDetail("Bad Request", 400, "items required")), nil
 	}
 	items := make([]service.SubmitResultInput, 0, len(request.Body.Items))
 	for _, it := range request.Body.Items {
@@ -263,6 +263,9 @@ func (a *PublicAPI) ListTestResults(ctx context.Context, request publicapi.ListT
 	if errors.Is(err, service.ErrForbidden) {
 		return publicapi.ListTestResults403JSONResponse(problem("Forbidden", 403)), nil
 	}
+	if errors.Is(err, service.ErrInvalid) {
+		return publicapi.ListTestResults400JSONResponse(problemDetail("Bad Request", 400, err)), nil
+	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.ListTestResults404JSONResponse(problem("Not Found", 404)), nil
 	}
@@ -305,13 +308,4 @@ func mapSubmitBody(body publicapi.SubmitTestResultRequest) service.SubmitResultI
 		in.StepResults = steps
 	}
 	return in
-}
-
-func problemDetail(title string, status int32, err error) publicapi.VerdictCommonProblemDetails {
-	p := problem(title, status)
-	if err != nil {
-		d := err.Error()
-		p.Detail = &d
-	}
-	return p
 }

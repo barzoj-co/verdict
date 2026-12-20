@@ -16,7 +16,7 @@ func (a *PublicAPI) CreateSuite(ctx context.Context, request publicapi.CreateSui
 		return publicapi.CreateSuite401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Catalog == nil || request.Body == nil {
-		return publicapi.CreateSuite400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateSuite400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	out, err := a.Catalog.CreateSuite(ctx, p, request.ProjectKey, request.Body.Name, request.Body.Description, request.Body.ParentRef)
 	if errors.Is(err, service.ErrUnauthorized) {
@@ -26,7 +26,7 @@ func (a *PublicAPI) CreateSuite(ctx context.Context, request publicapi.CreateSui
 		return publicapi.CreateSuite403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateSuite400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateSuite400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.CreateSuite404JSONResponse(problem("Not Found", 404)), nil
@@ -56,7 +56,7 @@ func (a *PublicAPI) ListSuites(ctx context.Context, request publicapi.ListSuites
 		return publicapi.ListSuites403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.ListSuites400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.ListSuites400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.ListSuites404JSONResponse(problem("Not Found", 404)), nil
@@ -118,7 +118,7 @@ func (a *PublicAPI) UpdateSuite(ctx context.Context, request publicapi.UpdateSui
 		return publicapi.UpdateSuite401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Catalog == nil || request.Body == nil {
-		return publicapi.UpdateSuite400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateSuite400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	out, err := a.Catalog.UpdateSuite(ctx, p, request.SuiteRef, request.Body.Name, request.Body.Description, request.Body.ParentRef)
 	if errors.Is(err, service.ErrUnauthorized) {
@@ -128,7 +128,7 @@ func (a *PublicAPI) UpdateSuite(ctx context.Context, request publicapi.UpdateSui
 		return publicapi.UpdateSuite403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.UpdateSuite400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateSuite400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.UpdateSuite404JSONResponse(problem("Not Found", 404)), nil
@@ -159,7 +159,7 @@ func (a *PublicAPI) DeleteSuite(ctx context.Context, request publicapi.DeleteSui
 		return publicapi.DeleteSuite404JSONResponse(problem("Not Found", 404)), nil
 	}
 	if errors.Is(err, service.ErrConflict) {
-		return publicapi.DeleteSuite409JSONResponse(problem("Conflict", 409)), nil
+		return publicapi.DeleteSuite409JSONResponse(problemDetail("Conflict", 409, err)), nil
 	}
 	if err != nil {
 		return nil, err

@@ -852,16 +852,16 @@ func (s *Store) ListTestCases(ctx context.Context, tenantID, projectID uuid.UUID
 			}
 			args = append(args, *p.SuiteID)
 		}
-		if p.Cursor != "" {
-			if id, err := uuid.Parse(p.Cursor); err == nil {
-				var code string
-				if err := tx.QueryRow(ctx, `SELECT code FROM test_cases WHERE id = $1`, id).Scan(&code); err == nil {
-					codeIdx := len(args) + 1
-					idIdx := len(args) + 2
-					filter += fmt.Sprintf(` AND (tc.code, tc.id) > ($%d, $%d)`, codeIdx, idIdx)
-					args = append(args, code, id)
-				}
-			}
+		var code string
+		id, ok, err := ResolveUUIDCursor(ctx, tx, p.Cursor, `SELECT code FROM test_cases WHERE id = $1`, &code)
+		if err != nil {
+			return err
+		}
+		if ok {
+			codeIdx := len(args) + 1
+			idIdx := len(args) + 2
+			filter += fmt.Sprintf(` AND (tc.code, tc.id) > ($%d, $%d)`, codeIdx, idIdx)
+			args = append(args, code, id)
 		}
 		limitIdx := len(args) + 1
 		query := `

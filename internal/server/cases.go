@@ -17,7 +17,7 @@ func (a *PublicAPI) CreateTestCase(ctx context.Context, request publicapi.Create
 		return publicapi.CreateTestCase401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Catalog == nil || request.Body == nil {
-		return publicapi.CreateTestCase400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateTestCase400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	in := service.CreateTestCaseInput{
 		Title:          request.Body.Title,
@@ -53,13 +53,13 @@ func (a *PublicAPI) CreateTestCase(ctx context.Context, request publicapi.Create
 		return publicapi.CreateTestCase403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateTestCase400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateTestCase400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.CreateTestCase404JSONResponse(problem("Not Found", 404)), nil
 	}
 	if errors.Is(err, service.ErrConflict) {
-		return publicapi.CreateTestCase409JSONResponse(problem("Conflict", 409)), nil
+		return publicapi.CreateTestCase409JSONResponse(problemDetail("Conflict", 409, err)), nil
 	}
 	if err != nil {
 		return nil, err
@@ -103,7 +103,7 @@ func (a *PublicAPI) ListTestCases(ctx context.Context, request publicapi.ListTes
 		return publicapi.ListTestCases403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.ListTestCases400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.ListTestCases400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.ListTestCases404JSONResponse(problem("Not Found", 404)), nil
@@ -187,7 +187,7 @@ func (a *PublicAPI) UpdateTestCase(ctx context.Context, request publicapi.Update
 		return publicapi.UpdateTestCase401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Catalog == nil || request.Body == nil {
-		return publicapi.UpdateTestCase400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateTestCase400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	in := service.UpdateTestCaseInput{
 		IfMatch:        request.Params.IfMatch,
@@ -229,13 +229,13 @@ func (a *PublicAPI) UpdateTestCase(ctx context.Context, request publicapi.Update
 		return publicapi.UpdateTestCase403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.UpdateTestCase400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.UpdateTestCase400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.UpdateTestCase404JSONResponse(problem("Not Found", 404)), nil
 	}
 	if errors.Is(err, service.ErrConflict) {
-		return publicapi.UpdateTestCase409JSONResponse(problem("Conflict", 409)), nil
+		return publicapi.UpdateTestCase409JSONResponse(problemDetail("Conflict", 409, err)), nil
 	}
 	if errors.Is(err, service.ErrPrecondition) {
 		return publicapi.UpdateTestCase412JSONResponse(problem("Precondition Failed", 412)), nil

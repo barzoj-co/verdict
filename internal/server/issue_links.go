@@ -46,7 +46,7 @@ func (a *PublicAPI) CreateIssueLink(ctx context.Context, request publicapi.Creat
 		return publicapi.CreateIssueLink401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.IssueLinks == nil || request.Body == nil {
-		return publicapi.CreateIssueLink400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateIssueLink400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	in := service.CreateIssueLinkInput{
 		Provider: request.Body.Provider,
@@ -62,7 +62,7 @@ func (a *PublicAPI) CreateIssueLink(ctx context.Context, request publicapi.Creat
 		return publicapi.CreateIssueLink403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateIssueLink400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateIssueLink400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.CreateIssueLink404JSONResponse(problem("Not Found", 404)), nil
@@ -129,7 +129,7 @@ func (a *PublicAPI) GetIssueCoverage(ctx context.Context, request publicapi.GetI
 		return publicapi.GetIssueCoverage403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.GetIssueCoverage400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.GetIssueCoverage400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	var ambiguous *service.AmbiguousProvidersError
 	if errors.As(err, &ambiguous) {
