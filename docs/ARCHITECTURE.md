@@ -1,10 +1,10 @@
-# Verdict Architecture (T-05)
+# Verdict Architecture (T-06)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, and T-05 full-text / trigram / faceted search over live catalog data.
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, T-05 full-text / trigram / faceted search over live catalog data, and T-06 unified test runs with frozen expected-case snapshots and append-only result revisions.
 
 ## Layout
 
@@ -15,9 +15,9 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/verdict` | Process entrypoint |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
-| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search) |
+| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search + runs) |
 | `internal/issueprovider` | Optional read-only tracker adapter interface and registry |
-| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link + search helpers |
+| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link + search + run helpers |
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
@@ -38,6 +38,8 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - Issue links: `GET/POST /v1/test-cases/{caseRef}/issue-links`, `DELETE /v1/test-cases/{caseRef}/issue-links/{linkId}`
   - Coverage: `GET /v1/issues/coverage`
   - Search: `GET /v1/search/test-cases`, `GET /v1/search/suites`
+  - Runs: `POST/GET /v1/projects/{projectKey}/runs`, `GET/PATCH /v1/runs/{runId}`
+  - Results: `POST/GET /v1/runs/{runId}/results`, `POST /v1/runs/{runId}/results/batch`
 - **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
   - `GET /admin/v1/healthz` (unauthenticated)
   - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
@@ -51,7 +53,7 @@ Auth rules:
 - Operator routes are absent from the public OpenAPI document by construction.
 - Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, and search endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`).
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, search, and run endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Run reads require `agent:ro`, `agent:rw`, or `admin`. Run writes (create/finish/submit results) require `agent:rw`, `admin`, or `ci:ingest` (`ci:ingest` is limited to `source=ci` runs).
 
 ## Catalog behavior (T-03)
 
@@ -105,6 +107,43 @@ Per linked case, `latest_status` is taken from `test_results` joined to non-dele
 
 `Registry` ships built-in key validators for `jira` and `github`. Custom adapters register by slug with zero schema/API changes. Missing adapters, missing credentials, `not_found`, and tracker outages never fail a write: status becomes `unverified` or `not_found` as appropriate. **No writeback methods** exist on the interface.
 
+## Test runs & results (T-06)
+
+### Create with frozen scope (`REQ-RUN-001`, `REQ-RUN-002`)
+
+`POST /v1/projects/{projectKey}/runs` freezes the matching **active** (`status=active`, `deleted_at IS NULL`) case set into append-only `test_run_expected_cases` in the same tenant transaction as the run row.
+
+Scope (exactly one form):
+
+- `suite_ref` — suite and all descendant suites via recursive CTE (`scope_kind=suite`)
+- `case_ids` — explicit UUID list in the same project (`scope_kind=cases`); missing/other-project/other-tenant/deleted/non-active → `404`
+- `filter` — tags (and optional `status=active`) over the project (`scope_kind=filter`)
+- omit all of the above — whole project (`scope_kind=project`)
+
+Cases created or activated after creation are never added. Deprecating or soft-deleting a case after creation leaves it in that run's snapshot; a new run with the same scope excludes it.
+
+Run fields: `name`, `source` (`manual`|`ci`), `status` (`running`|`finished`), optional `branch` / `commit_sha` / `release` / `pipeline_url` (stored as `git_branch` / `git_sha` / `release` / `ci_url`), `started_at`, `finished_at`, plus summary counts.
+
+### Results (`REQ-RUN-003`..`006`)
+
+Manual and CI use the same endpoints and identical result shapes; they differ only in run `source` and result `reporter`.
+
+- `POST /v1/runs/{runId}/results` — single submit
+- `POST /v1/runs/{runId}/results/batch` — atomic all-or-nothing batch
+- Statuses: `passed`|`failed`|`skipped`|`blocked`|`error` (invalid → `400`)
+- Optional `duration_ms`, `notes`, `error_message`, `artifact_url`, `step_results`
+- Identify the case by `case_id` or `case_code` from the frozen snapshot; outside the snapshot → `400` Problem Details (`REQ-RUN-006`)
+- `reporter` (`human`|`agent`|`ci`) is derived from the authenticated token's `actor_type` and is never taken from the request body
+
+Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current=true` after marking the prior current row `is_current=false` / `superseded_by` in the same tenant transaction (migration `011` grants `UPDATE` on `test_results` for that flip only; prior row content is never overwritten and `DELETE` remains revoked). An audit entry (`test_result.supersede` or `test_result.create`) is written; the current-result count for that case stays 1.
+
+### Completion & reads (`REQ-RUN-007`)
+
+- `PATCH /v1/runs/{runId}` with `status=finished` sets `finished_at`; late results remain accepted, audited, and reflected in summary counts (`expected`, `passed`, `failed`, `skipped`, `blocked`, `error`, `untested`)
+- `GET /v1/runs/{runId}` returns the run with summary
+- `GET /v1/projects/{projectKey}/runs` supports `branch` / `source` / `status` filters and cursor pagination
+- `GET /v1/runs/{runId}/results` returns current revisions by default; `include_superseded=true` returns full history
+
 ## Search (T-05)
 
 ### Endpoints (`REQ-SRCH-001`..`006`)
@@ -150,7 +189,7 @@ Lookup/storage errors during authentication return `503`; missing, malformed, un
 | `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single` |
 | `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
 
-`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog, issue-link, and search queries run inside `WithTenant`.
+`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog, issue-link, search, and run queries run inside `WithTenant`.
 
 In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the default tenant if needed, and, when that tenant has no tokens, issues an initial `admin` bearer secret and prints it once to the process log. Concurrent first starts serialize on the tenant row; only the winner receives the secret.
 
@@ -164,10 +203,13 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `test_case_revisions` — append-only JSON snapshots
 - `issue_links` — tracker-agnostic links (`provider`, `external_key`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migration `009`); trigram index on active `external_key` (migration `010`)
 - `test_suites` — trigram indexes on `code`/`name` (migration `010`)
-- `test_runs`, `test_run_expected_cases`, `ci_ingests`, `test_results`, `unmapped_results` — present from T-01 (used by coverage status computation; no public run CRUD yet)
+- `test_runs` — unified runs (`source` manual|ci|mixed; `status` running|finished|cancelled; nullable `suite_id`; `scope_kind` / `scope_filter`; `started_at` / `finished_at`; migration `011`)
+- `test_run_expected_cases` — append-only frozen snapshot (`SELECT`/`INSERT` only for `verdict_app`)
+- `test_results` — revision rows with `is_current` / `superseded_by` / `reporter` / richer payload fields; statuses include `error` (and legacy `retest` for coverage); `SELECT`/`INSERT`/`UPDATE` for `verdict_app` (no `DELETE`); supersession flips flags only (migration `011`); coverage reads filter `is_current`
+- `ci_ingests`, `unmapped_results` — present from T-01 (CI payload ingest not yet exposed as public CRUD)
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
 
-Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`.
+Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`. Run create/finish and result create/supersede write `test_run.create` / `test_run.finish` / `test_result.create` / `test_result.supersede`.
 
 ### Enforcement
 

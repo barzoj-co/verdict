@@ -5,6 +5,105 @@ import (
 	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
+func mapTestRun(r postgres.TestRun) publicapi.VerdictCommonTestRun {
+	out := publicapi.VerdictCommonTestRun{
+		Id:          r.ID,
+		ProjectId:   r.ProjectID,
+		ProjectKey:  r.ProjectKey,
+		ScopeKind:   publicapi.VerdictCommonTestRunScopeKind(r.ScopeKind),
+		Name:        r.Name,
+		Source:      publicapi.VerdictCommonTestRunSource(r.Source),
+		Status:      publicapi.VerdictCommonTestRunStatus(r.Status),
+		StartedAt:   r.StartedAt,
+		CreatedBy:   r.CreatedBy,
+		Branch:      r.Branch,
+		CommitSha:   r.CommitSHA,
+		Release:     r.Release,
+		PipelineUrl: r.PipelineURL,
+		FinishedAt:  r.FinishedAt,
+		Summary: publicapi.VerdictCommonTestRunSummary{
+			Expected: r.Summary.Expected,
+			Passed:   r.Summary.Passed,
+			Failed:   r.Summary.Failed,
+			Skipped:  r.Summary.Skipped,
+			Blocked:  r.Summary.Blocked,
+			Error:    r.Summary.Error,
+			Untested: r.Summary.Untested,
+		},
+	}
+	if r.SuiteID != nil {
+		id := *r.SuiteID
+		out.SuiteId = &id
+	}
+	if len(r.ScopeFilter) > 0 {
+		f := publicapi.VerdictCommonTestRunScopeFilter{}
+		if tags, ok := r.ScopeFilter["tags"].([]any); ok {
+			ss := make([]string, 0, len(tags))
+			for _, t := range tags {
+				if s, ok := t.(string); ok {
+					ss = append(ss, s)
+				}
+			}
+			if len(ss) > 0 {
+				f.Tags = &ss
+			}
+		} else if tags, ok := r.ScopeFilter["tags"].([]string); ok && len(tags) > 0 {
+			cp := append([]string(nil), tags...)
+			f.Tags = &cp
+		}
+		if st, ok := r.ScopeFilter["status"].(string); ok && st != "" {
+			v := publicapi.VerdictCommonTestCaseStatus(st)
+			f.Status = &v
+		}
+		out.ScopeFilter = &f
+	}
+	return out
+}
+
+func mapTestResult(r postgres.TestResult) publicapi.VerdictCommonTestResult {
+	out := publicapi.VerdictCommonTestResult{
+		Id:           r.ID,
+		RunId:        r.RunID,
+		CaseId:       r.CaseID,
+		CaseCode:     r.CaseCode,
+		Status:       publicapi.VerdictCommonTestResultStatus(r.Status),
+		DurationMs:   r.DurationMs,
+		Notes:        r.Notes,
+		ErrorMessage: r.ErrorMessage,
+		ArtifactUrl:  r.ArtifactURL,
+		Reporter:     publicapi.VerdictCommonTestResultReporter(r.Reporter),
+		IsCurrent:    r.IsCurrent,
+		CreatedAt:    r.CreatedAt,
+	}
+	if r.SupersededBy != nil {
+		id := *r.SupersededBy
+		out.SupersededBy = &id
+	}
+	if len(r.StepResults) > 0 {
+		steps := make([]publicapi.VerdictCommonTestStepResult, 0, len(r.StepResults))
+		for _, m := range r.StepResults {
+			st := publicapi.VerdictCommonTestStepResult{}
+			if v, ok := m["index"].(float64); ok {
+				st.Index = int32(v)
+			} else if v, ok := m["index"].(int32); ok {
+				st.Index = v
+			} else if v, ok := m["index"].(int); ok {
+				st.Index = int32(v) // #nosec G115
+			}
+			if v, ok := m["status"].(string); ok {
+				st.Status = publicapi.VerdictCommonTestResultStatus(v)
+			}
+			if v, ok := m["notes"].(string); ok {
+				n := v
+				st.Notes = &n
+			}
+			steps = append(steps, st)
+		}
+		out.StepResults = &steps
+	}
+	return out
+}
+
 func mapProject(p postgres.Project) publicapi.VerdictCommonProject {
 	out := publicapi.VerdictCommonProject{
 		Id:          p.ID,

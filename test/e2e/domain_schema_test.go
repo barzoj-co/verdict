@@ -37,6 +37,7 @@ var (
 		"test_cases",
 		"issue_links",
 		"test_runs",
+		"test_results", // UPDATE only for is_current/superseded_by flips (T-06)
 		"unmapped_results",
 		"tenants",
 	}
@@ -45,7 +46,6 @@ var (
 		"test_case_revisions",
 		"test_run_expected_cases",
 		"ci_ingests",
-		"test_results",
 	}
 )
 
@@ -312,7 +312,6 @@ func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
 	denyUpdate("test_case_revisions", `UPDATE test_case_revisions SET change_reason = 'tampered' WHERE id = $1`, fixture.revisionA)
 	denyUpdate("test_run_expected_cases", `UPDATE test_run_expected_cases SET test_case_code = 'X' WHERE run_id = $1`, fixture.runA)
 	denyUpdate("ci_ingests", `UPDATE ci_ingests SET matched_count = 99 WHERE id = $1`, fixture.ingestA)
-	denyUpdate("test_results", `UPDATE test_results SET status = 'passed' WHERE id = $1`, fixture.resultA)
 
 	for _, table := range appendOnlyTables {
 		_ = table // enumerated above; keep list for documentation parity with mutableDomainTables

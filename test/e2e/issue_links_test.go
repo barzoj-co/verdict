@@ -33,8 +33,9 @@ func issueLinksMux(t *testing.T, reg *issueprovider.Registry) (http.Handler, *po
 	catalogSvc := &service.CatalogService{Store: store}
 	issueLinkSvc := &service.IssueLinkService{Store: store, Registry: reg}
 	searchSvc := &service.SearchService{Store: store}
+	runSvc := &service.RunService{Store: store}
 	mux := server.NewMuxWithAuth(
-		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc},
+		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc, Runs: runSvc},
 		&server.OperatorAPI{Auth: authSvc},
 		server.Options{OperatorKey: e2eOperatorKey, Tokens: store},
 	)
@@ -559,7 +560,7 @@ func seedRunResult(t *testing.T, admin *pgxpool.Pool, tenantID, projectID, suite
 	resultID := uuid.New()
 	mustExec(t, admin, `
 		INSERT INTO test_runs (tenant_id, id, project_id, suite_id, name, source, status, git_branch, created_by)
-		VALUES ($1, $2, $3, $4, $5, 'ci', 'completed', $6, 'e2e')`,
+		VALUES ($1, $2, $3, $4, $5, 'ci', 'finished', $6, 'e2e')`,
 		tenantID, runID, projectID, suiteID, "run-"+runID.String()[:8], branch)
 	mustExec(t, admin, `
 		INSERT INTO test_results (tenant_id, id, run_id, test_case_id, status, actor)
