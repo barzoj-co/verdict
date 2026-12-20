@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Non-fatal CI helper: POST e2e-junit.xml to Verdict project ingest.
 # Never prints tokens or the API base URL.
+# Writes VERDICT_INGEST_OUT only on HTTP 2xx so callers can gate PR summaries.
 set -euo pipefail
 
 XML_PATH="${1:-e2e-junit.xml}"
 
-if [[ -z "${VERDICT_API_URL:-}" || -z "${VERDICT_CI_TOKEN:-}" ]]; then
-  echo "verdict ingest: skipped (VERDICT_API_URL / VERDICT_CI_TOKEN not set)"
+if [[ -z "${VERDICT_API_URL:-}" || -z "${VERDICT_CI_TOKEN:-}" || -z "${VERDICT_PROJECT_ID:-}" ]]; then
+  echo "verdict ingest: skipped (VERDICT_API_URL / VERDICT_CI_TOKEN / VERDICT_PROJECT_ID not set)"
   exit 0
 fi
 
@@ -75,7 +76,7 @@ fi
 INGEST_OUT="${VERDICT_INGEST_OUT:-verdict-ingest.json}"
 
 python3 - "$HTTP_CODE" "$TMP_RESP" "$INGEST_OUT" <<'PY'
-import json, sys
+import json, sys, os
 code = sys.argv[1]
 path = sys.argv[2]
 out_path = sys.argv[3]
@@ -100,7 +101,27 @@ try:
         run_id = str(data.get("run_id"))
 except Exception:
     data = {}
-# Persist a minimal, URL-free summary for the PR comment helper.
+
+ok = False
+try:
+    status = int(code)
+    ok = 200 <= status < 300
+except Exception:
+    ok = False
+
+print(
+    f"verdict ingest: http={code} matched={matched} unmapped={unmapped} "
+    f"unchanged={unchanged} warnings={warnings} errors={errors} finished={str(finished).lower()}"
+)
+
+# Only persist a URL-free summary on HTTP 2xx so CI does not post an empty Run ID.
+if not ok:
+    try:
+        os.remove(out_path)
+    except OSError:
+        pass
+    sys.exit(0)
+
 summary = {
     "run_id": run_id or None,
     "matched_count": matched,
@@ -109,7 +130,6 @@ summary = {
     "finished": finished,
     "http_status": int(code) if str(code).isdigit() else code,
 }
-# Keep warnings/errors codes only (messages may be long; never copy request URLs).
 if isinstance(data.get("warnings"), list):
     summary["warning_count"] = len(data["warnings"])
 if isinstance(data.get("errors"), list):
@@ -119,10 +139,6 @@ try:
         json.dump(summary, out, ensure_ascii=False)
 except OSError:
     pass
-print(
-    f"verdict ingest: http={code} matched={matched} unmapped={unmapped} "
-    f"unchanged={unchanged} warnings={warnings} errors={errors} finished={str(finished).lower()}"
-)
 PY
 
 # Non-fatal by contract: always exit 0 (caller also sets continue-on-error).

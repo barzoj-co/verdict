@@ -157,15 +157,12 @@ jobs:
           if [ "$ec" -ne 0 ]; then exit "$ec"; fi
           exit "$conv_ec"
       - name: Ingest E2E JUnit into Verdict (non-fatal)
-        # Secrets stay step-scoped; skip when unset (forks / empty secrets).
-        # VERDICT_PROJECT_ID is required alongside URL/token so forks and
-        # unconfigured repos skip cleanly; project key still comes from vars.
+        # Secrets stay step-scoped. Do not gate this step on `if: env.VERDICT_*`
+        # (step env is not visible to the same step's `if`). The script skips when
+        # VERDICT_API_URL / VERDICT_CI_TOKEN / VERDICT_PROJECT_ID are unset, and
+        # only writes verdict-ingest.json on HTTP 2xx (sets outputs.wrote).
         id: ingest
-        if: >-
-          always() &&
-          env.VERDICT_API_URL != '' &&
-          env.VERDICT_CI_TOKEN != '' &&
-          env.VERDICT_PROJECT_ID != ''
+        if: always()
         continue-on-error: true
         env:
           VERDICT_API_URL: ${{ secrets.VERDICT_API_URL }}
@@ -188,15 +185,8 @@ jobs:
           always() &&
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository &&
-          env.VERDICT_API_URL != '' &&
-          env.VERDICT_CI_TOKEN != '' &&
-          env.VERDICT_PROJECT_ID != '' &&
           steps.ingest.outputs.wrote == 'true'
         continue-on-error: true
-        env:
-          VERDICT_API_URL: ${{ secrets.VERDICT_API_URL }}
-          VERDICT_CI_TOKEN: ${{ secrets.VERDICT_CI_TOKEN }}
-          VERDICT_PROJECT_ID: ${{ secrets.VERDICT_PROJECT_ID }}
         run: |
           if [ ! -f verdict-ingest.json ] || [ ! -f e2e-junit.xml ]; then
             echo "verdict summary: skipped (missing ingest/junit artifacts)"

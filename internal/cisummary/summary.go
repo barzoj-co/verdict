@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 )
 
 // Marker is the HTML comment used for idempotent PR comment create-or-update.
@@ -106,6 +107,10 @@ func ParseJUnitCounts(r io.Reader) (JUnitCounts, error) {
 			return JUnitCounts{}, fmt.Errorf("junit xml: %w", err)
 		}
 		suites.Suites = []junitSuite{one}
+		suites.Tests = one.Tests
+		suites.Failures = one.Failures
+		suites.Errors = one.Errors
+		suites.Skipped = one.Skipped
 	}
 
 	var c JUnitCounts
@@ -171,7 +176,7 @@ func Combine(j JUnitCounts, in IngestCounts) Summary {
 // FormatMarkdown renders an idempotent PR comment body (marker + table).
 // Never includes API URLs or tokens.
 func FormatMarkdown(s Summary) string {
-	runID := s.RunID
+	runID := sanitizeMarkdownCell(s.RunID)
 	if runID == "" {
 		runID = "—"
 	}
@@ -187,13 +192,39 @@ func FormatMarkdown(s Summary) string {
 	return b.String()
 }
 
+// sanitizeMarkdownCell strips characters that would break a Markdown table cell
+// or nested backticks when a run_id is rendered.
+func sanitizeMarkdownCell(s string) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '`' || r == '|' || r == '\n' || r == '\r':
+			continue
+		case unicode.IsControl(r):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func intFrom(v any) int {
 	switch x := v.(type) {
 	case nil:
 		return 0
 	case json.Number:
-		n, _ := x.Int64()
-		return int(n)
+		if n, err := x.Int64(); err == nil {
+			return int(n)
+		}
+		if f, err := x.Float64(); err == nil {
+			return int(f)
+		}
+		return 0
 	case float64:
 		return int(x)
 	case int:

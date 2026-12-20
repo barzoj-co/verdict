@@ -170,7 +170,6 @@ func TestVisibilityHistoryFailingFlaky(t *testing.T) {
 	})
 
 	t.Run("soft_deleted_project_case_history_404", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.visibility.soft_deleted_project_case_history_404")
 		mustJSON(t, mux, http.MethodPost, "/v1/projects", admin.Secret, map[string]any{"key": "GONE", "name": "Gone Vis"})
 		goneCase := mustCreateCase(t, mux, rwTok.Secret, "GONE", map[string]any{
 			"title": "Gone hist case", "status": "active",
