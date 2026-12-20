@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -41,15 +42,25 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	poolSettings, err := postgres.PoolSettingsFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
 	cfg := postgres.Config{
-		AdminDSN:          os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
-		MigratorDSN:       os.Getenv("VERDICT_MIGRATOR_DATABASE_URL"),
-		AppDSN:            os.Getenv("VERDICT_APP_DATABASE_URL"),
-		AppPassword:       os.Getenv("VERDICT_APP_PASSWORD"),
-		MigratorPassword:  os.Getenv("VERDICT_MIGRATOR_PASSWORD"),
-		BootstrapRoles:    *bootstrapRoles,
-		Mode:              mode,
-		DefaultTenantSlug: os.Getenv("VERDICT_DEFAULT_TENANT_SLUG"),
+		AdminDSN:              os.Getenv("VERDICT_ADMIN_DATABASE_URL"),
+		MigratorDSN:           os.Getenv("VERDICT_MIGRATOR_DATABASE_URL"),
+		AppDSN:                os.Getenv("VERDICT_APP_DATABASE_URL"),
+		AppPassword:           os.Getenv("VERDICT_APP_PASSWORD"),
+		MigratorPassword:      os.Getenv("VERDICT_MIGRATOR_PASSWORD"),
+		BootstrapRoles:        *bootstrapRoles,
+		Mode:                  mode,
+		DefaultTenantSlug:     os.Getenv("VERDICT_DEFAULT_TENANT_SLUG"),
+		PoolMaxConns:          poolSettings.MaxConns,
+		PoolConnectTimeout:    poolSettings.ConnectTimeout,
+		PoolStatementTimeout:  poolSettings.StatementTimeout,
+		PoolMaxConnIdleTime:   poolSettings.MaxConnIdleTime,
+		PoolMaxConnLifetime:   poolSettings.MaxConnLifetime,
+		PoolHealthCheckPeriod: poolSettings.HealthCheckPeriod,
 	}
 	if cfg.AppDSN == "" || cfg.MigratorDSN == "" {
 		log.Fatal("VERDICT_APP_DATABASE_URL and VERDICT_MIGRATOR_DATABASE_URL are required")
@@ -104,7 +115,9 @@ func main() {
 	<-ctx.Done()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		slog.Error("http server shutdown", "err", err)
+	}
 }
 
 func runHealthcheck() error {

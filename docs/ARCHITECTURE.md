@@ -241,9 +241,24 @@ Query params for cases (all combinable): optional `q`, `project` (key or UUID), 
 3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool must authenticate as `verdict_app` for both `session_user` and `current_user`. Startup asserts non-superuser / no `BYPASSRLS` and rejects privileged `SET ROLE` overlays.
 4. **Helpers** (`verdict_auth`, `verdict_operator`): NOLOGIN, no `BYPASSRLS`. Own narrowly-scoped `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`). Function ACLs revoke `PUBLIC EXECUTE` and grant `EXECUTE` only to `verdict_app` — never cross-tenant table `SELECT`. Helpers keep `USAGE` on `public` after bootstrap; `CREATE` is granted only until the auth-helper migration chain (`005`/`006`) finishes, then admin `EnsureHelperRoles` revokes it (migrator cannot revoke admin-granted schema privileges).
 
-Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Lookup succeeds only for tokens whose tenant is `active` and not soft-deleted. Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. Creating a tenant whose slug already exists is a conflict unless that tenant has no tokens yet (single-mode bootstrap / recovery), in which case the operator call issues the initial admin token. That recovery path locks the tenant row so concurrent callers cannot mint more than one initial admin token. `last_used_at` updates run inside `WithTenant` after tenant resolution.
+Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Lookup succeeds only for **active** tokens: `revoked_at IS NULL`, `expires_at` null or still in the future, and tenant `active` / not soft-deleted. Migration `015` filters revoked and expired rows in SQL so unknown, revoked, and expired hashes all return no row and share the same middleware miss path (DB index hit vs miss can still differ slightly in wall time). Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. Creating a tenant whose slug already exists is a conflict unless that tenant has no tokens yet (single-mode bootstrap / recovery), in which case the operator call issues the initial admin token. That recovery path locks the tenant row so concurrent callers cannot mint more than one initial admin token. `last_used_at` updates run inside `WithTenant` after tenant resolution; failures are logged via `slog` with `token_id` / `tenant_id` only (never the bearer secret).
 
 Lookup/storage errors during authentication return `503`; missing, malformed, unknown, expired, revoked, or inactive-tenant tokens return `401`.
+
+### Runtime app pool
+
+`postgres.Open` builds the `verdict_app` pool with explicit defaults (overridable via env or `Config` fields):
+
+| Setting | Default | Env override |
+|---|---|---|
+| `MaxConns` | 16 | `VERDICT_DB_MAX_CONNS` |
+| Connect timeout | 5s | `VERDICT_DB_CONNECT_TIMEOUT` (Go duration or seconds) |
+| `statement_timeout` | 30s | `VERDICT_DB_STATEMENT_TIMEOUT` |
+| `MaxConnIdleTime` | 5m | `VERDICT_DB_MAX_CONN_IDLE_TIME` |
+| `MaxConnLifetime` | 1h | `VERDICT_DB_MAX_CONN_LIFETIME` |
+| `HealthCheckPeriod` | 1m | `VERDICT_DB_HEALTH_CHECK_PERIOD` |
+
+Invalid non-empty env values fail startup. Graceful HTTP shutdown errors are logged via `slog` (not discarded).
 
 ### Deployment modes (`REQ-TEN-005`)
 
@@ -253,6 +268,12 @@ Lookup/storage errors during authentication return `503`; missing, malformed, un
 | `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single` |
 | `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
 | `VERDICT_INGEST_MAX_BYTES` | Optional max CI report XML size in bytes (default 10485760 / 10 MiB) |
+| `VERDICT_DB_MAX_CONNS` | Optional runtime pool max connections (default 16) |
+| `VERDICT_DB_CONNECT_TIMEOUT` | Optional connect timeout (default `5s`) |
+| `VERDICT_DB_STATEMENT_TIMEOUT` | Optional PostgreSQL `statement_timeout` (default `30s`) |
+| `VERDICT_DB_MAX_CONN_IDLE_TIME` | Optional idle connection lifetime (default `5m`) |
+| `VERDICT_DB_MAX_CONN_LIFETIME` | Optional max connection lifetime (default `1h`) |
+| `VERDICT_DB_HEALTH_CHECK_PERIOD` | Optional pool health-check period (default `1m`) |
 
 `Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog, issue-link, search, and run queries run inside `WithTenant`.
 

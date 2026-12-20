@@ -45,6 +45,14 @@ type Config struct {
 	Mode Mode
 	// DefaultTenantSlug configures the single tenant when Mode is ModeSingle.
 	DefaultTenantSlug string
+
+	// Optional runtime pool overrides (zero = built-in default from DefaultPoolSettings).
+	PoolMaxConns          int32
+	PoolConnectTimeout    time.Duration
+	PoolStatementTimeout  time.Duration
+	PoolMaxConnIdleTime   time.Duration
+	PoolMaxConnLifetime   time.Duration
+	PoolHealthCheckPeriod time.Duration
 }
 
 // Open optionally bootstraps roles, migrates as verdict_migrator, then opens a verdict_app pool.
@@ -100,7 +108,11 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, err
 	}
 
-	pool, err := pgxpool.New(ctx, cfg.AppDSN)
+	poolCfg, err := buildAppPoolConfig(cfg.AppDSN, ResolvePoolSettings(cfg))
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: open app pool: %w", err)
 	}
