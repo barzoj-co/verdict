@@ -1,10 +1,10 @@
-# Verdict Architecture (T-03)
+# Verdict Architecture (T-04)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, and T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency).
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), and T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage.
 
 ## Layout
 
@@ -15,8 +15,9 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/verdict` | Process entrypoint |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
-| `internal/service` | Domain services (auth/tenant/token/audit + catalog) |
-| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog helpers |
+| `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links) |
+| `internal/issueprovider` | Optional read-only tracker adapter interface and registry |
+| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog + issue-link helpers |
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
@@ -34,6 +35,8 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - Projects: `POST/GET /v1/projects`, `GET/PATCH/DELETE /v1/projects/{projectKey}`
   - Suites: `POST/GET /v1/projects/{projectKey}/suites`, `GET/PATCH/DELETE /v1/suites/{suiteRef}`
   - Cases: `POST/GET /v1/projects/{projectKey}/test-cases`, `GET/PATCH/DELETE /v1/test-cases/{caseRef}`, `GET /v1/test-cases/{caseRef}/revisions`
+  - Issue links: `GET/POST /v1/test-cases/{caseRef}/issue-links`, `DELETE /v1/test-cases/{caseRef}/issue-links/{linkId}`
+  - Coverage: `GET /v1/issues/coverage`
 - **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
   - `GET /admin/v1/healthz` (unauthenticated)
   - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
@@ -47,16 +50,59 @@ Auth rules:
 - Operator routes are absent from the public OpenAPI document by construction.
 - Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, and test case endpoint. Project create/update/delete require `admin`. Suite/case writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`).
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, and issue-link endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`.
 
 ## Catalog behavior (T-03)
 
 - **Projects:** key `^[A-Z][A-Z0-9]{1,9}$`; duplicate active key in a tenant → `409`; soft delete via `deleted_at`/`deleted_by`; `include_deleted=true` is admin-only. Recreating a previously used key continues `suite_seq`/`case_seq` from the highest prior counters so retained `TS-`/`TC-` codes never collide. Key lookup prefers the live row, then the newest tombstone. Update/delete authorize and mutate by project id. Children of a soft-deleted project are `404` unless an admin read uses `include_deleted=true`.
 - **Suites:** nestable via optional `parent_id`; server-assigned immutable codes `TS-<KEY>-<n>` from atomic `projects.suite_seq`; cycle detection on reparent → `400`; reparent and delete lock the live project and suite rows; soft delete rejected with `409` when non-deleted child suites or cases exist; codes never reused.
-- **Cases:** optional `suite_id` (nullable after migration `007`); server-assigned immutable codes `TC-<KEY>-<n>` from atomic `projects.case_seq`; ordered `steps` JSONB; status `active|draft|deprecated`; optional case-sensitive `automation_key` unique per project while set (partial unique index `test_cases_automation_key_uidx` from migration `008` — soft delete does **not** free the key; only an explicit `PATCH` that clears `automation_key` to `NULL` frees it for reuse); tags trimmed/deduplicated on write and list filters; optimistic concurrency via body `version` and/or `If-Match` (stale → `409`/`412`, including a compare-and-swap race); each create/update appends `test_case_revisions` and `audit_log` in the same tenant transaction. Soft-deleted cases stay readable by ID/code with `include_deleted=true` (admin); `GET .../revisions` remains available after soft delete. **No `requirement_refs`** anywhere in TypeSpec, Go, or DB.
-- **Project-scoped tokens:** optional `project_ids` deny → `404` on project/suite/case access outside the allowlist; `CreateProject` with a non-nil `project_ids` restriction → `403`.
+- **Cases:** optional `suite_id` (nullable after migration `007`); server-assigned immutable codes `TC-<KEY>-<n>` from atomic `projects.case_seq`; ordered `steps` JSONB; status `active|draft|deprecated`; optional case-sensitive `automation_key` unique per project while set (partial unique index `test_cases_automation_key_uidx` from migration `008` — soft delete does **not** free the key; only an explicit `PATCH` that clears `automation_key` to `NULL` frees it for reuse); tags trimmed/deduplicated on write and list filters; optimistic concurrency via body `version` and/or `If-Match` (stale → `409`/`412`, including a compare-and-swap race); each create/update appends `test_case_revisions` and `audit_log` in the same tenant transaction. Soft-deleted cases stay readable by ID/code with `include_deleted=true` (admin); `GET .../revisions` remains available after soft delete. **No `requirement_refs`** anywhere in TypeSpec, Go, or DB — external requirements attach only through `issue_links`.
+- **Project-scoped tokens:** optional `project_ids` deny → `404` on project/suite/case/issue-link access outside the allowlist; `CreateProject` with a non-nil `project_ids` restriction → `403`.
 
 Suite/case path parameters accept UUID or human code (`suiteRef` / `caseRef`).
+
+## Issue links & coverage (T-04)
+
+### Link model (`REQ-ISS-001`)
+
+Public `IssueLink` fields: `id`, `test_case_id`, `test_case_code`, `provider`, `issue_key`, optional `ac_id`, optional `url`, `verification_status` (`verified` | `unverified` | `not_found`), `created_at`, `created_by`.
+
+- Provider slug regex: `^[a-z][a-z0-9-]{1,31}$` (invalid → `400`). Unknown well-formed slugs are accepted as generic (no adapter).
+- Key validation is adapter-aware via `internal/issueprovider`:
+  - `jira`: `^[A-Z][A-Z0-9]+-[0-9]+$`
+  - `github`: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`
+  - Generic / other providers: non-empty trimmed key up to 256 chars
+- Optional `url` must be absolute `http://` or `https://`. Empty `ac_id` is stored as `NULL`.
+
+Persistence keeps DB columns `external_key` / `external_url` (mapped to API `issue_key` / `url`). Migration `009_issue_links_extensions.sql` adds `ac_id` and `verification_status`, replaces the closed provider CHECK with the slug regex, and unique-indexes active rows on `(tenant_id, test_case_id, provider, external_key, COALESCE(ac_id, ''))`.
+
+### M:N soft-unlink (`REQ-ISS-002`)
+
+- `GET /v1/test-cases/{caseRef}/issue-links` — active links (`agent:ro`/`agent:rw`/`admin`; `ci:ingest` → `403`)
+- `POST /v1/test-cases/{caseRef}/issue-links` — attach (`agent:rw`/`admin`). Idempotent among active rows on `(provider, issue_key, COALESCE(ac_id, ''))` → `200` with existing link. Soft-unlinked history is retained; re-linking inserts a fresh active row (`201`) and appends `audit_log` (`issue_link.create`).
+- `DELETE /v1/test-cases/{caseRef}/issue-links/{linkId}` — soft-unlink sets `deleted_at`/`deleted_by` and writes `audit_log` (`issue_link.delete`) in the same tenant transaction (`204`). Link must belong to `{caseRef}` else `404`. Soft-deleted projects/cases hide children (`404`).
+
+### Coverage (`REQ-ISS-003`, `REQ-ISS-005` AC2)
+
+`GET /v1/issues/coverage` query params: required `issue_key`; optional `provider`, `ac_id`, `branch`, `last_n` (1..50). Readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Project-restricted tokens only see allowed projects. Soft-deleted projects, cases, and links are excluded.
+
+Bare `issue_key` resolution within the caller's visible scope:
+
+- single matching provider → `200` with that provider
+- multiple providers → `409` with sorted `candidate_providers`
+- no active links → `200` with empty `cases` and zeroed summary counts
+
+Per linked case, `latest_status` is taken from `test_results` joined to non-deleted `test_runs` on the requested branch (default: `main` or `master`), or `"not-run"` when absent. Optional `last_n_statuses` are newest-first. Summary counts: `total_cases`, `passed`, `failed`, `blocked`, `skipped`, `not_run`.
+
+### Provider adapters (`REQ-ISS-004`, `REQ-ISS-005`)
+
+`internal/issueprovider.IssueProvider` is read-only:
+
+- `Name() string`
+- `ValidateKey(issueKey string) error`
+- `Verify(ctx, issueKey) (VerificationResult, error)`
+
+`Registry` ships built-in key validators for `jira` and `github`. Custom adapters register by slug with zero schema/API changes. Missing adapters, missing credentials, `not_found`, and tracker outages never fail a write: status becomes `unverified` or `not_found` as appropriate. **No writeback methods** exist on the interface.
 
 ## Code generation pipeline
 
@@ -85,7 +131,7 @@ Lookup/storage errors during authentication return `503`; missing, malformed, un
 | `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single` |
 | `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
 
-`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog queries run inside `WithTenant`.
+`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog and issue-link queries run inside `WithTenant`.
 
 In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the default tenant if needed, and, when that tenant has no tokens, issues an initial `admin` bearer secret and prints it once to the process log. Concurrent first starts serialize on the tenant row; only the winner receives the secret.
 
@@ -97,10 +143,11 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `test_suites` — nestable tree; codes `TS-<KEY>-<n>`
 - `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; `current_revision`; no `requirement_refs`
 - `test_case_revisions` — append-only JSON snapshots
-- `issue_links`, `test_runs`, `test_run_expected_cases`, `ci_ingests`, `test_results`, `unmapped_results` — present from T-01 (no public CRUD yet beyond schema)
+- `issue_links` — tracker-agnostic links (`provider`, `external_key`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migration `009`)
+- `test_runs`, `test_run_expected_cases`, `ci_ingests`, `test_results`, `unmapped_results` — present from T-01 (used by coverage status computation; no public run CRUD yet)
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
 
-Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row.
+Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`.
 
 ### Enforcement
 

@@ -787,3 +787,147 @@ op deleteTestCase(
   @statusCode statusCode: 404;
   @body body: ProblemDetails;
 };
+
+@doc("Request body for attaching an external issue link to a test case.")
+model CreateIssueLinkRequest {
+  @doc("Tracker provider slug (validated; unknown well-formed slugs are accepted as generic).")
+  provider: IssueProviderSlug;
+
+  @doc("Issue key in the tracker's native format.")
+  @minLength(1)
+  @maxLength(256)
+  issue_key: string;
+
+  @doc("Optional acceptance-criteria id; empty string is treated as absent.")
+  ac_id?: string;
+
+  @doc("Optional absolute http(s) URL.")
+  url?: string;
+}
+
+@route("/v1/test-cases/{caseRef}/issue-links")
+@get
+@operationId("listIssueLinks")
+@summary("List issue links for a test case")
+@doc("List active (non-soft-deleted) external issue links for a test case. Requires agent:ro, agent:rw, or admin. ci:ingest is denied.")
+op listIssueLinks(
+  @path
+  @doc("Case UUID or TC-<KEY>-<n> code.")
+  caseRef: string,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: IssueLink[];
+  };
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/test-cases/{caseRef}/issue-links")
+@post
+@operationId("createIssueLink")
+@summary("Attach an issue link")
+@doc("Create or re-attach an external issue link. Idempotent among active links on (provider, issue_key, ac_id). Soft-unlinked rows are retained; re-linking inserts a fresh active row. Optional provider adapters set verification_status but never fail the write. Requires agent:rw or admin.")
+op createIssueLink(
+  @path
+  @doc("Case UUID or TC-<KEY>-<n> code.")
+  caseRef: string,
+
+  @body body: CreateIssueLinkRequest,
+): {
+  @statusCode statusCode: 201;
+  @body body: IssueLink;
+} | {
+  @statusCode statusCode: 200;
+  @body body: IssueLink;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/test-cases/{caseRef}/issue-links/{linkId}")
+@delete
+@operationId("deleteIssueLink")
+@summary("Soft-unlink an issue link")
+@doc("Soft-unlink by setting deleted_at (and deleted_by) and writing an audit_log entry in the same transaction. The row is retained. Requires agent:rw or admin.")
+op deleteIssueLink(
+  @path
+  @doc("Case UUID or TC-<KEY>-<n> code.")
+  caseRef: string,
+
+  @path
+  @doc("Issue link UUID.")
+  linkId: uuid,
+): {
+  @statusCode statusCode: 204;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/issues/coverage")
+@get
+@operationId("getIssueCoverage")
+@summary("Cross-project issue coverage")
+@doc("Coverage by (provider, issue_key) across the caller's visible projects. Bare issue_key resolves when a single provider matches; otherwise 409 lists candidate_providers. Readable by agent:ro, agent:rw, admin, and ci:ingest.")
+op getIssueCoverage(
+  @query
+  @doc("Issue key to resolve (required).")
+  @minLength(1)
+  issue_key: string,
+
+  @query
+  @doc("Optional provider slug. When omitted, bare issue_key must match a single provider in scope.")
+  provider?: IssueProviderSlug,
+
+  @query
+  @doc("Optional acceptance-criteria filter.")
+  ac_id?: string,
+
+  @query
+  @doc("Git branch for latest/last_n status. When omitted, matches runs on main or master.")
+  branch?: string,
+
+  @query
+  @doc("When set (1..50), include up to last_n prior statuses newest-first per case.")
+  @minValue(1)
+  @maxValue(50)
+  last_n?: int32,
+): {
+  @statusCode statusCode: 200;
+  @body body: IssueCoverage;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 409;
+  @body body: AmbiguousIssueProvidersProblem;
+};

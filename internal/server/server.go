@@ -18,9 +18,10 @@ type DBPinger interface {
 
 // PublicAPI implements the generated public strict-server interface.
 type PublicAPI struct {
-	DB      DBPinger
-	Auth    *service.AuthService
-	Catalog *service.CatalogService
+	DB         DBPinger
+	Auth       *service.AuthService
+	Catalog    *service.CatalogService
+	IssueLinks *service.IssueLinkService
 }
 
 // OperatorAPI implements the generated operator strict-server interface.

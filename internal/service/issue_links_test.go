@@ -1,0 +1,154 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/barzoj-co/verdict/internal/auth"
+	"github.com/barzoj-co/verdict/internal/issueprovider"
+	"github.com/barzoj-co/verdict/internal/service"
+	"github.com/barzoj-co/verdict/internal/store/postgres"
+)
+
+type fakeIssueStore struct {
+	tc          *postgres.TestCase
+	createIn    postgres.CreateIssueLinkInput
+	createRes   *postgres.CreateIssueLinkResult
+	providers   []string
+	coverage    *postgres.IssueCoverage
+	list        []postgres.IssueLink
+	err         error
+	createCalls int
+}
+
+func (f *fakeIssueStore) ListIssueLinks(ctx context.Context, tenantID uuid.UUID, caseRef string) ([]postgres.IssueLink, error) {
+	return f.list, f.err
+}
+func (f *fakeIssueStore) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef string, in postgres.CreateIssueLinkInput, actor, actorType string) (*postgres.CreateIssueLinkResult, error) {
+	f.createCalls++
+	f.createIn = in
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.createRes, nil
+}
+func (f *fakeIssueStore) DeleteIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef string, linkID uuid.UUID, actor, actorType string) error {
+	return f.err
+}
+func (f *fakeIssueStore) DistinctProvidersForIssue(ctx context.Context, tenantID uuid.UUID, issueKey string, acID *string, restrict bool, allowedIDs []uuid.UUID) ([]string, error) {
+	return f.providers, f.err
+}
+func (f *fakeIssueStore) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p postgres.IssueCoverageParams) (*postgres.IssueCoverage, error) {
+	return f.coverage, f.err
+}
+func (f *fakeIssueStore) GetTestCaseByRef(ctx context.Context, tenantID uuid.UUID, ref string, includeDeleted bool) (*postgres.TestCase, error) {
+	if f.tc == nil {
+		return nil, postgres.ErrNotFound
+	}
+	return f.tc, nil
+}
+
+func TestCreateIssueLinkValidationAndVerification(t *testing.T) {
+	tc := &postgres.TestCase{ID: uuid.New(), ProjectID: uuid.New(), Code: "TC-ANDR-1"}
+	reg := issueprovider.NewRegistry()
+	reg.Register(issueprovider.NewAdapter("jira", regexp.MustCompile(`^[A-Z][A-Z0-9]+-[0-9]+$`), func(_ context.Context, key string) (issueprovider.VerificationResult, error) {
+		if key == "MISS-1" {
+			return issueprovider.VerificationResult{Status: issueprovider.StatusNotFound}, nil
+		}
+		if key == "BOOM-1" {
+			return issueprovider.VerificationResult{}, errors.New("down")
+		}
+		return issueprovider.VerificationResult{Status: issueprovider.StatusVerified}, nil
+	}))
+	store := &fakeIssueStore{
+		tc: tc,
+		createRes: &postgres.CreateIssueLinkResult{
+			Created: true,
+			Link: postgres.IssueLink{
+				ID: uuid.New(), TestCaseID: tc.ID, TestCaseCode: tc.Code,
+				Provider: "jira", IssueKey: "OK-1", VerificationStatus: "verified",
+				CreatedAt: time.Now().UTC(), CreatedBy: "rw",
+			},
+		},
+	}
+	svc := &service.IssueLinkService{Store: store, Registry: reg}
+	p := &auth.Principal{
+		TenantID: uuid.New(), Name: "rw", ActorType: auth.ActorAgent,
+		Scopes: []auth.Scope{auth.ScopeAgentRW},
+	}
+
+	_, err := svc.CreateIssueLink(context.Background(), p, tc.Code, service.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "bad",
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("bad key: %v", err)
+	}
+
+	empty := ""
+	store.createRes.Link.IssueKey = "OK-1"
+	res, err := svc.CreateIssueLink(context.Background(), p, tc.Code, service.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "OK-1", ACID: &empty, URL: strPtr("https://example.test/x"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Created || store.createIn.ACID != nil {
+		t.Fatalf("empty ac_id should be nil: %+v in=%+v", res, store.createIn)
+	}
+	if store.createIn.VerificationStatus != "verified" {
+		t.Fatalf("status=%s", store.createIn.VerificationStatus)
+	}
+
+	store.createRes.Link.IssueKey = "MISS-1"
+	_, err = svc.CreateIssueLink(context.Background(), p, tc.Code, service.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "MISS-1",
+	})
+	if err != nil {
+		t.Fatalf("not_found must not fail: %v", err)
+	}
+	if store.createIn.VerificationStatus != "not_found" {
+		t.Fatalf("got %s", store.createIn.VerificationStatus)
+	}
+
+	_, err = svc.CreateIssueLink(context.Background(), p, tc.Code, service.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "BOOM-1",
+	})
+	if err != nil {
+		t.Fatalf("outage must not fail: %v", err)
+	}
+	if store.createIn.VerificationStatus != "unverified" {
+		t.Fatalf("got %s", store.createIn.VerificationStatus)
+	}
+}
+
+func TestGetIssueCoverageAmbiguousAndScopes(t *testing.T) {
+	store := &fakeIssueStore{
+		providers: []string{"asana", "custom"},
+	}
+	svc := &service.IssueLinkService{Store: store}
+	p := &auth.Principal{
+		TenantID: uuid.New(), Name: "ci", ActorType: auth.ActorCI,
+		Scopes: []auth.Scope{auth.ScopeCIIngest},
+	}
+	_, err := svc.GetIssueCoverage(context.Background(), p, "SHARED-1", nil, nil, nil, nil)
+	var amb *service.AmbiguousProvidersError
+	if !errors.As(err, &amb) || len(amb.Candidates) != 2 {
+		t.Fatalf("expected ambiguous: %v", err)
+	}
+
+	roDeny := &auth.Principal{TenantID: p.TenantID, Scopes: nil, Name: "x", ActorType: auth.ActorAgent}
+	_, err = svc.GetIssueCoverage(context.Background(), roDeny, "X", nil, nil, nil, nil)
+	if !errors.Is(err, service.ErrForbidden) && !errors.Is(err, service.ErrUnauthorized) {
+		// empty scopes -> forbidden
+		if !errors.Is(err, service.ErrForbidden) {
+			t.Fatalf("got %v", err)
+		}
+	}
+}
+
+func strPtr(s string) *string { return &s }
