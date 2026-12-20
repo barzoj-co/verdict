@@ -68,4 +68,34 @@ assert_eq "${POSTGRES_USER}" '$(echo pwned)' 'no command subst'
 assert_eq "${BACKUP_DIR}" 'pass$word' 'dollar escape'
 assert_eq "${RETENTION_DAYS}" '3' 'RETENTION_DAYS'
 
+# Quoted values with trailing `# comment`; `#` inside quotes must stay intact.
+cat >"$tmpdir/env3" <<'EOF'
+RETENTION_DAYS="14" # weeks
+POSTGRES_USER='foo#bar' # comment
+BACKUP_DIR="path#with#hash" # note
+POSTGRES_DB='db_name' # trailing
+EOF
+unset POSTGRES_DB POSTGRES_USER BACKUP_DIR RETENTION_DAYS || true
+load_compose_env_key RETENTION_DAYS "$tmpdir/env3"
+load_compose_env_key POSTGRES_USER "$tmpdir/env3"
+load_compose_env_key BACKUP_DIR "$tmpdir/env3"
+load_compose_env_key POSTGRES_DB "$tmpdir/env3"
+assert_eq "${RETENTION_DAYS}" '14' 'double-quoted RETENTION_DAYS strips trailing comment'
+assert_eq "${POSTGRES_USER}" 'foo#bar' 'single-quoted value keeps # inside quotes'
+assert_eq "${BACKUP_DIR}" 'path#with#hash' 'double-quoted value keeps # inside quotes'
+assert_eq "${POSTGRES_DB}" 'db_name' 'single-quoted POSTGRES_DB strips trailing comment'
+
+# Duplicate keys: last definition wins (Compose .env semantics).
+cat >"$tmpdir/env4" <<'EOF'
+RETENTION_DAYS=7
+RETENTION_DAYS=21
+POSTGRES_DB=first
+POSTGRES_DB=second
+EOF
+unset POSTGRES_DB RETENTION_DAYS || true
+load_compose_env_key RETENTION_DAYS "$tmpdir/env4"
+load_compose_env_key POSTGRES_DB "$tmpdir/env4"
+assert_eq "${RETENTION_DAYS}" '21' 'duplicate RETENTION_DAYS last-wins'
+assert_eq "${POSTGRES_DB}" 'second' 'duplicate POSTGRES_DB last-wins'
+
 echo "backup_env_test: ok"

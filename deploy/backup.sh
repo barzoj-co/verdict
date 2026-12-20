@@ -11,7 +11,7 @@ cd "$SCRIPT_DIR"
 load_compose_env_key() {
 	local want="$1"
 	local file="$2"
-	local line key raw value
+	local line key raw value found=0
 	if [[ -n "${!want-}" ]]; then
 		return 0
 	fi
@@ -28,9 +28,10 @@ load_compose_env_key() {
 		raw="${line#*=}"
 		key="${key%"${key##*[![:space:]]}"}"
 		[[ "$key" == "$want" ]] || continue
-		if [[ "$raw" =~ ^\"(.*)\"[[:space:]]*$ ]]; then
+		# Optional trailing ` # comment` after the closing quote; `#` inside quotes stays.
+		if [[ "$raw" =~ ^\"(.*)\"([[:space:]]+#.*)?[[:space:]]*$ ]]; then
 			value="${BASH_REMATCH[1]}"
-		elif [[ "$raw" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+		elif [[ "$raw" =~ ^\'(.*)\'([[:space:]]+#.*)?[[:space:]]*$ ]]; then
 			value="${BASH_REMATCH[1]}"
 		else
 			value="${raw#"${raw%%[![:space:]]*}"}"
@@ -43,9 +44,12 @@ load_compose_env_key() {
 		fi
 		# Compose escapes a literal `$` as `$$`.
 		value="${value//\$\$/\$}"
-		printf -v "$want" '%s' "$value"
-		return 0
+		# Last matching key wins (Docker Compose .env semantics).
+		found=1
 	done <"$file"
+	if ((found)); then
+		printf -v "$want" '%s' "$value"
+	fi
 }
 
 backup_main() {
