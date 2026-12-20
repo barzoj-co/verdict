@@ -287,15 +287,31 @@ func TestMCPStreamableHTTP(t *testing.T) {
 		mustDecode(t, before.Body, &beforePage)
 		beforeCount := len(beforePage.Items)
 
-		res := mcpCall(t, roSession, "create_test_case", map[string]any{
+		assertMCPForbidden := func(name string, args map[string]any) {
+			t.Helper()
+			res := mcpCall(t, roSession, name, args)
+			if !res.IsError {
+				t.Fatalf("agent:ro %s should be tool error, got %#v", name, res)
+			}
+			if !toolErrorMentions(res, "Forbidden") {
+				t.Fatalf("agent:ro %s expected Forbidden, got %#v", name, res)
+			}
+		}
+		assertMCPForbidden("create_test_case", map[string]any{
 			"project_key": "TMS", "title": "should-fail", "status": "active",
 		})
-		if !res.IsError {
-			t.Fatalf("agent:ro create_test_case should be tool error, got %#v", res)
-		}
-		if !toolErrorMentions(res, "Forbidden") {
-			t.Fatalf("expected Forbidden tool error, got %#v", res)
-		}
+		assertMCPForbidden("update_test_case", map[string]any{
+			"case_ref": c1.Code, "title": "ro-should-fail",
+		})
+		assertMCPForbidden("link_issue", map[string]any{
+			"case_ref": c1.Code, "provider": "jira", "issue_key": "RO-1",
+		})
+		assertMCPForbidden("create_test_run", map[string]any{
+			"project_key": "TMS", "name": "ro-run", "source": "manual", "case_ids": []string{c1.ID},
+		})
+		assertMCPForbidden("submit_test_result", map[string]any{
+			"run_id": uuid.NewString(), "case_id": c1.ID, "status": "passed",
+		})
 
 		after := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases?limit=200", adminA.Secret, nil)
 		var afterPage struct {
@@ -308,14 +324,44 @@ func TestMCPStreamableHTTP(t *testing.T) {
 			t.Fatalf("RO write mutated catalog: before=%d after=%d", beforeCount, len(afterPage.Items))
 		}
 
-		// ci:ingest cannot write catalog either.
+		// ci:ingest cannot write catalog; may only create/submit on source=ci runs.
 		ciSession := mcpConnect(t, srv.URL, ciTok.Secret)
 		defer ciSession.Close()
-		ciRes := mcpCall(t, ciSession, "create_test_case", map[string]any{
-			"project_key": "TMS", "title": "ci-should-fail", "status": "active",
+		manualRun := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
+			"name": "scope-deny-manual", "source": "manual", "case_ids": []string{c1.ID},
 		})
-		if !ciRes.IsError {
-			t.Fatalf("ci:ingest create_test_case should error")
+		for _, call := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"create_test_case", map[string]any{"project_key": "TMS", "title": "ci-should-fail", "status": "active"}},
+			{"update_test_case", map[string]any{"case_ref": c1.Code, "title": "ci-should-fail"}},
+			{"link_issue", map[string]any{"case_ref": c1.Code, "provider": "jira", "issue_key": "CI-1"}},
+			{"create_test_run", map[string]any{"project_key": "TMS", "name": "ci-manual", "source": "manual", "case_ids": []string{c1.ID}}},
+			{"submit_test_result", map[string]any{"run_id": manualRun.ID, "case_id": c1.ID, "status": "passed"}},
+		} {
+			ciRes := mcpCall(t, ciSession, call.name, call.args)
+			if !ciRes.IsError {
+				t.Fatalf("ci:ingest MCP %s should error, got %#v", call.name, ciRes)
+			}
+			if !toolErrorMentions(ciRes, "Forbidden") {
+				t.Fatalf("ci:ingest MCP %s expected Forbidden, got %#v", call.name, ciRes)
+			}
+		}
+		for _, pathMethod := range []struct {
+			method, path string
+			body         map[string]any
+		}{
+			{http.MethodPost, "/v1/projects/TMS/test-cases", map[string]any{"title": "ci-rest-fail"}},
+			{http.MethodPatch, "/v1/test-cases/" + c1.Code, map[string]any{"title": "ci-rest-fail"}},
+			{http.MethodPost, "/v1/test-cases/" + c1.Code + "/issue-links", map[string]any{"provider": "jira", "issue_key": "CI-REST-1"}},
+			{http.MethodPost, "/v1/projects/TMS/runs", map[string]any{"name": "ci-rest-manual", "source": "manual", "case_ids": []string{c1.ID}}},
+			{http.MethodPost, "/v1/runs/" + manualRun.ID + "/results", map[string]any{"case_id": c1.ID, "status": "passed"}},
+		} {
+			deny := mustJSON(t, mux, pathMethod.method, pathMethod.path, ciTok.Secret, pathMethod.body)
+			if deny.Code != http.StatusForbidden {
+				t.Fatalf("ci:ingest REST %s %s: got %d %s", pathMethod.method, pathMethod.path, deny.Code, deny.Body.String())
+			}
 		}
 	})
 
@@ -348,12 +394,34 @@ func TestMCPStreamableHTTP(t *testing.T) {
 		if audit.Code != http.StatusOK {
 			t.Fatalf("audit: %d %s", audit.Code, audit.Body.String())
 		}
-		raw := audit.Body.String()
-		if !strings.Contains(raw, `"actor_type":"agent"`) {
-			t.Fatalf("expected agent actor_type in audit log: %s", raw)
+		var auditPage struct {
+			Items []struct {
+				ActorType  string `json:"actor_type"`
+				EntityType string `json:"entity_type"`
+				EntityID   string `json:"entity_id"`
+				Action     string `json:"action"`
+				Details    any    `json:"details"`
+			} `json:"items"`
 		}
-		if !strings.Contains(raw, body.ID) && !strings.Contains(raw, body.Code) {
-			t.Fatalf("expected audit entry for created case %s/%s: %s", body.ID, body.Code, raw)
+		mustDecode(t, audit.Body, &auditPage)
+		matched := false
+		for _, entry := range auditPage.Items {
+			if entry.ActorType != "agent" {
+				continue
+			}
+			sameEntry := entry.EntityID == body.ID || entry.EntityID == body.Code
+			if !sameEntry {
+				rawDetails := string(mustMarshal(t, entry.Details))
+				sameEntry = strings.Contains(rawDetails, body.ID) || strings.Contains(rawDetails, body.Code)
+			}
+			if sameEntry {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("expected one audit entry with actor_type=agent and case id/code %s/%s; got %+v",
+				body.ID, body.Code, auditPage.Items)
 		}
 	})
 

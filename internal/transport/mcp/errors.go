@@ -3,6 +3,7 @@ package mcp
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -20,6 +21,12 @@ func mapServiceError(err error) (*mcp.CallToolResult, any, error) {
 	if err == nil {
 		return nil, nil, nil
 	}
+	// AmbiguousProvidersError also satisfies errors.Is(..., ErrConflict); check
+	// it first so clients get the provider candidate detail.
+	var ambiguous *service.AmbiguousProvidersError
+	if errors.As(err, &ambiguous) {
+		return toolError(fmt.Sprintf("Conflict: ambiguous providers %v", ambiguous.Candidates)), nil, nil
+	}
 	switch {
 	case errors.Is(err, service.ErrUnauthorized):
 		return toolError("Unauthorized"), nil, nil
@@ -36,9 +43,8 @@ func mapServiceError(err error) (*mcp.CallToolResult, any, error) {
 	case errors.Is(err, service.ErrPayloadTooLarge):
 		return toolError("Payload Too Large"), nil, nil
 	}
-	var ambiguous *service.AmbiguousProvidersError
-	if errors.As(err, &ambiguous) {
-		return toolError(fmt.Sprintf("Conflict: ambiguous providers %v", ambiguous.Candidates)), nil, nil
-	}
-	return nil, nil, err
+	// Never return raw internal/driver errors to MCP clients (SDK would place
+	// err.Error() into CallToolResult content). Log server-side only.
+	slog.Error("mcp tool internal error", "err", err)
+	return toolError("Internal Server Error"), nil, nil
 }

@@ -137,6 +137,14 @@ func TestMapIssueAndUnmapped(t *testing.T) {
 	if link.Provider != "jira" || link.AcId == nil {
 		t.Fatalf("link: %+v", link)
 	}
+	bare := MapIssueLink(postgres.IssueLink{
+		ID: uuid.New(), TestCaseID: uuid.New(), TestCaseCode: "TC-A-2",
+		Provider: "github", IssueKey: "org/repo#2",
+		VerificationStatus: "unverified", CreatedAt: now, CreatedBy: "rw",
+	})
+	if bare.AcId != nil || bare.Url != nil {
+		t.Fatalf("optional link fields: %+v", bare)
+	}
 
 	cov := MapIssueCoverage(postgres.IssueCoverage{
 		Provider: "github", IssueKey: "org/repo#1", Branch: "feat",
@@ -154,6 +162,16 @@ func TestMapIssueAndUnmapped(t *testing.T) {
 	if empty.Provider != nil || empty.Branch != nil {
 		t.Fatalf("empty coverage: %+v", empty)
 	}
+	noStatuses := MapIssueCoverage(postgres.IssueCoverage{
+		Provider: "jira", IssueKey: "J-1", Branch: "main",
+		Cases: []postgres.IssueCoverageCase{{
+			TestCaseID: uuid.New(), TestCaseCode: "TC-A-1", ProjectKey: "A",
+			Provider: "jira", IssueKey: "J-1", LatestStatus: "not_run",
+		}},
+	})
+	if noStatuses.Cases[0].LastNStatuses != nil {
+		t.Fatalf("empty last_n_statuses should stay nil: %+v", noStatuses.Cases[0])
+	}
 
 	sup := uuid.New()
 	un := MapUnmappedResult(postgres.UnmappedResult{
@@ -163,4 +181,77 @@ func TestMapIssueAndUnmapped(t *testing.T) {
 	if un.OccurrenceCount != 1 || un.SupersededBy == nil {
 		t.Fatalf("unmapped: %+v", un)
 	}
+	unKeep := MapUnmappedResult(postgres.UnmappedResult{
+		ID: uuid.New(), RunID: uuid.New(), AutomationKey: "k2", RawName: "raw2",
+		Status: "passed", OccurrenceCount: 3, IsCurrent: true, CreatedAt: now,
+	})
+	if unKeep.OccurrenceCount != 3 || unKeep.SupersededBy != nil {
+		t.Fatalf("unmapped keep occ: %+v", unKeep)
+	}
+}
+
+func TestMapNilOptionalFields(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	proj := MapProject(postgres.Project{
+		ID: uuid.New(), Key: "X", Name: "X", CreatedAt: now, CreatedBy: "a", UpdatedAt: now, UpdatedBy: "a",
+	})
+	if proj.DeletedAt != nil || proj.DeletedBy != nil {
+		t.Fatalf("live project: %+v", proj)
+	}
+	suite := MapSuite(postgres.TestSuite{
+		ID: uuid.New(), ProjectID: uuid.New(), ProjectKey: "X", Code: "TS-X-1", Name: "s",
+		CreatedAt: now, UpdatedAt: now,
+	})
+	if suite.ParentId != nil {
+		t.Fatalf("root suite: %+v", suite)
+	}
+	tc := MapTestCase(postgres.TestCase{
+		ID: uuid.New(), ProjectID: uuid.New(), ProjectKey: "X", Code: "TC-X-1", Title: "t",
+		Priority: "medium", Status: "active", Tags: []string{"a"}, Version: 1,
+		CreatedAt: now, UpdatedAt: now,
+	})
+	if tc.SuiteId != nil || len(tc.Tags) != 1 {
+		t.Fatalf("case optionals: %+v", tc)
+	}
+	run := MapTestRun(postgres.TestRun{
+		ID: uuid.New(), ProjectID: uuid.New(), ProjectKey: "X", ScopeKind: "project",
+		Name: "r", Source: "manual", Status: "running", StartedAt: now, CreatedBy: "a",
+	})
+	if run.SuiteId != nil || run.ScopeFilter != nil || run.Branch != nil {
+		t.Fatalf("run optionals: %+v", run)
+	}
+	emptyFilter := MapTestRun(postgres.TestRun{
+		ID: uuid.New(), ProjectID: uuid.New(), ProjectKey: "X", ScopeKind: "filter",
+		ScopeFilter: map[string]any{"tags": []any{1, true}, "status": ""},
+		Name:        "r2", Source: "ci", Status: "finished", StartedAt: now, CreatedBy: "a",
+	})
+	if emptyFilter.ScopeFilter == nil || emptyFilter.ScopeFilter.Tags != nil || emptyFilter.ScopeFilter.Status != nil {
+		t.Fatalf("non-string tags / empty status: %+v", emptyFilter.ScopeFilter)
+	}
+	res := MapTestResult(postgres.TestResult{
+		ID: uuid.New(), RunID: uuid.New(), CaseID: uuid.New(), CaseCode: "TC-X-1",
+		Status: "passed", Reporter: "human", OccurrenceCount: 2, IsCurrent: true, CreatedAt: now,
+	})
+	if res.OccurrenceCount != 2 || res.StepResults != nil || res.SupersededBy != nil {
+		t.Fatalf("result optionals: %+v", res)
+	}
+	hist := MapCaseHistoryEntry(postgres.CaseHistoryEntry{
+		RunID: uuid.New(), Source: "ci", Status: "failed", Reporter: "ci", RecordedAt: now,
+	})
+	if hist.Branch != nil || hist.CommitSha != nil {
+		t.Fatalf("history optionals: %+v", hist)
+	}
+	_ = MapUntestedCases(nil)
+	_ = MapFailingTestCase(postgres.FailingTestCase{
+		CaseID: uuid.New(), CaseCode: "TC-X-1", Title: "t", LatestStatus: "error",
+		RunID: uuid.New(), RecordedAt: now,
+	})
+	_ = MapFlakyTestCase(postgres.FlakyTestCase{
+		CaseID: uuid.New(), CaseCode: "TC-X-1", Title: "t", Window: 5,
+	})
+	_ = MapRevision(postgres.TestCaseRevision{
+		ID: uuid.New(), TestCaseID: uuid.New(), Revision: 2,
+		Snapshot: map[string]any{"title": "x"}, ChangedAt: now, ChangedBy: "a",
+	})
 }

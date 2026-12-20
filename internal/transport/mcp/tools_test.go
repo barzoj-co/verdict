@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -249,8 +250,35 @@ func TestSubmitEmptyResults(t *testing.T) {
 	}
 }
 
+func TestListProjectsSanitizesInternalStoreError(t *testing.T) {
+	t.Parallel()
+	store := &boomListStore{memStore: newMemStore()}
+	s := &toolServer{deps: Deps{Catalog: &service.CatalogService{Store: store}}}
+	res, out, err := s.listProjects(rwCtx(), nil, listProjectsIn{})
+	if err != nil {
+		t.Fatalf("SDK Go error must stay nil, got %v", err)
+	}
+	if out != nil || res == nil || !res.IsError {
+		t.Fatalf("expected isError tool result, got res=%#v out=%v", res, out)
+	}
+	if !toolTextContains(res, "Internal Server Error") {
+		t.Fatalf("expected sanitized message, got %#v", res.Content)
+	}
+	for _, leak := range []string{"SQLSTATE", "secret_tbl", "42P01", "postgres:"} {
+		if toolTextContains(res, leak) {
+			t.Fatalf("leaked %q in %#v", leak, res.Content)
+		}
+	}
+}
+
 type emptySubmitStore struct{ *memStore }
 
 func (s *emptySubmitStore) SubmitTestResults(context.Context, uuid.UUID, uuid.UUID, []postgres.SubmitTestResultInput) ([]postgres.TestResult, error) {
 	return nil, nil
+}
+
+type boomListStore struct{ *memStore }
+
+func (s *boomListStore) ListProjects(context.Context, uuid.UUID, bool, bool, []uuid.UUID) ([]postgres.Project, error) {
+	return nil, fmt.Errorf(`postgres: create project: ERROR: relation "secret_tbl" (SQLSTATE 42P01)`)
 }

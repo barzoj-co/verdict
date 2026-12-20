@@ -1,7 +1,7 @@
 package mcp
 
 import (
-	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -23,6 +23,7 @@ func TestMapServiceError(t *testing.T) {
 		{service.ErrConflict, "Conflict"},
 		{service.ErrPrecondition, "Precondition Failed"},
 		{service.ErrPayloadTooLarge, "Payload Too Large"},
+		{fmt.Errorf("wrap: %w", service.ErrForbidden), "Forbidden"},
 	}
 	for _, tc := range cases {
 		res, out, err := mapServiceError(tc.err)
@@ -35,19 +36,40 @@ func TestMapServiceError(t *testing.T) {
 	}
 
 	res, _, err := mapServiceError(&service.AmbiguousProvidersError{Candidates: []string{"github", "jira"}})
-	if err != nil || res == nil || !toolTextContains(res, "Conflict") {
+	if err != nil || res == nil || !res.IsError || !toolTextContains(res, "Conflict") {
 		t.Fatalf("ambiguous: %#v err=%v", res, err)
+	}
+	if !toolTextContains(res, "github") || !toolTextContains(res, "jira") {
+		t.Fatalf("ambiguous missing candidates: %#v", res)
 	}
 
 	res, _, err = mapServiceError(nil)
 	if err != nil || res != nil {
 		t.Fatalf("nil err: res=%v err=%v", res, err)
 	}
+}
 
-	unknown := errors.New("boom")
-	res, _, err = mapServiceError(unknown)
-	if !errors.Is(err, unknown) || res != nil {
-		t.Fatalf("unknown: res=%v err=%v", res, err)
+func TestMapServiceErrorSanitizesInternalDriverErrors(t *testing.T) {
+	t.Parallel()
+	raw := fmt.Errorf(`postgres: create project: ERROR: relation "secret_tbl" (SQLSTATE 42P01)`)
+	res, out, err := mapServiceError(raw)
+	if err != nil {
+		t.Fatalf("expected nil Go error to SDK, got %v", err)
+	}
+	if out != nil {
+		t.Fatalf("expected nil structured output, got %#v", out)
+	}
+	if res == nil || !res.IsError {
+		t.Fatalf("expected isError tool result, got %#v", res)
+	}
+	if !toolTextContains(res, "Internal Server Error") {
+		t.Fatalf("expected sanitized Internal Server Error, got %#v", res.Content)
+	}
+	leaks := []string{"SQLSTATE", "secret_tbl", "postgres:", "relation", "42P01", "create project"}
+	for _, leak := range leaks {
+		if toolTextContains(res, leak) {
+			t.Fatalf("client-facing MCP error leaked %q: %#v", leak, res.Content)
+		}
 	}
 }
 
