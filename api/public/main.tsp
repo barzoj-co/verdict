@@ -1275,6 +1275,141 @@ op listTestResults(
   @body body: ProblemDetails;
 };
 
+// ---------------------------------------------------------------------------
+// CI ingest & unmapped results (REQ-ING-001..007)
+// ---------------------------------------------------------------------------
+
+@doc("Bulk CI report ingest body. XML is provided as a string; max payload size is enforced server-side (default 10 MiB, configurable via VERDICT_INGEST_MAX_BYTES).")
+model IngestReportRequest {
+  @doc("Report format.")
+  format: IngestFormat;
+
+  @doc("Raw JUnit XML or Robot Framework output.xml document.")
+  @minLength(1)
+  xml: string;
+
+  @doc("Optional display name when creating a new CI run (project-level ingest). Defaults to a generated name.")
+  @maxLength(256)
+  name?: string;
+
+  @doc("Optional git branch metadata for a newly created run.")
+  branch?: string;
+
+  @doc("Optional commit SHA metadata for a newly created run.")
+  commit_sha?: string;
+
+  @doc("Optional release label for a newly created run.")
+  release?: string;
+
+  @doc("Optional CI pipeline URL for a newly created run.")
+  pipeline_url?: string;
+
+  @doc("When true, mark the run finished after a successful ingest that stored at least one entry.")
+  finish?: boolean;
+
+  @doc("JUnit automation_key mapping rule. Ignored for Robot (long name is always used). Default classname_name.")
+  key_rule?: AutomationKeyRule;
+}
+
+@route("/v1/projects/{projectKey}/ingests")
+@post
+@operationId("ingestProjectReport")
+@summary("One-shot CI ingest into a new project run")
+@doc("Create a source=ci project-scoped run and ingest a JUnit or Robot Framework report (REQ-ING-001/002). Matched automation_keys update frozen snapshot results; unknown keys go to unmapped_results and never create cases (REQ-ING-003). Duplicate keys in one report collapse with worst-status-wins (REQ-ING-004). Re-ingest into the same run is idempotent on unchanged current rows (REQ-ING-005). When non_fatal is true (default for this one-shot endpoint), malformed XML, XXE/DTD payloads, partially invalid reports, or an unknown project return 200 with structured errors/warnings while still storing all valid entries; auth failures remain 401/403 (REQ-ING-006). Payloads over the configured max size return 413 and store nothing (REQ-ING-007). Requires ci:ingest, agent:rw, or admin (agent:ro → 403). reporter is derived from the token.")
+op ingestProjectReport(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @query
+  @doc("When true (default), ingest errors are non-fatal and return 200 with an errors/warnings summary. When false, malformed/XXE/unknown project use 400/404. Oversized payloads always return 413. Auth failures always return 401/403.")
+  non_fatal?: boolean,
+
+  @body body: IngestReportRequest,
+): {
+  @statusCode statusCode: 200;
+  @body body: IngestReportResponse;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 413;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/runs/{runId}/ingests")
+@post
+@operationId("ingestRunReport")
+@summary("Append a CI report to an existing run")
+@doc("Ingest a JUnit or Robot Framework report into an existing run (REQ-ING-001/002). Same mapping, unmapped, duplicate, idempotency, non-fatal, and size/XXE rules as project ingest. non_fatal defaults to false on this endpoint (set true for CI-friendly 200 summaries). Requires ci:ingest, agent:rw, or admin; ci:ingest may only append to source=ci runs. agent:ro → 403.")
+op ingestRunReport(
+  @path
+  @doc("Run UUID.")
+  runId: uuid,
+
+  @query
+  @doc("When true, ingest errors are non-fatal and return 200 with an errors/warnings summary. Defaults to false. Oversized payloads always return 413. Auth failures always return 401/403.")
+  non_fatal?: boolean,
+
+  @body body: IngestReportRequest,
+): {
+  @statusCode statusCode: 200;
+  @body body: IngestReportResponse;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 413;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/runs/{runId}/unmapped-results")
+@get
+@operationId("listUnmappedResults")
+@summary("List unmapped CI results for a run")
+@doc("List current (or all) unmapped results for a run — unknown automation_keys with status and raw name (REQ-ING-003). Requires agent:ro, agent:rw, or admin (ci:ingest → 403).")
+op listUnmappedResults(
+  @path
+  @doc("Run UUID.")
+  runId: uuid,
+
+  ...CursorPageParams,
+
+  @query
+  @doc("When true, include superseded revisions as well as current ones.")
+  include_superseded?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: CursorPage<UnmappedResult>;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
 @route("/v1/issues/coverage")
 @get
 @operationId("getIssueCoverage")

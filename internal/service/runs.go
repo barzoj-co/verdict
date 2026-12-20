@@ -12,7 +12,7 @@ import (
 	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
-// RunStore is the persistence surface for test runs and results.
+// RunStore is the persistence surface for test runs, results, and CI ingest.
 type RunStore interface {
 	GetProjectByKey(ctx context.Context, tenantID uuid.UUID, key string, includeDeleted bool) (*postgres.Project, error)
 	ResolveSuiteRef(ctx context.Context, tenantID uuid.UUID, projectID *uuid.UUID, ref string, includeDeleted bool) (*postgres.TestSuite, error)
@@ -22,6 +22,8 @@ type RunStore interface {
 	FinishTestRun(ctx context.Context, tenantID, runID uuid.UUID, actor, actorType string) (*postgres.TestRun, error)
 	SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID, items []postgres.SubmitTestResultInput) ([]postgres.TestResult, error)
 	ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListTestResultsParams) ([]postgres.TestResult, string, error)
+	IngestReport(ctx context.Context, tenantID uuid.UUID, in postgres.IngestReportInput) (*postgres.IngestReportResult, error)
+	ListUnmappedResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error)
 }
 
 // RunService implements unified test runs and results (REQ-RUN-001..007).

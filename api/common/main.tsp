@@ -540,6 +540,9 @@ model TestRunSummary {
 
   @doc("Expected cases with no current result yet.")
   untested: int32;
+
+  @doc("Current unmapped CI report entries (unknown automation_key) for this run.")
+  unmapped_count: int32;
 }
 
 @doc("Unified test run with frozen expected-case snapshot (REQ-RUN-001..007).")
@@ -644,6 +647,13 @@ model TestResult {
   @doc("Reporter derived from the authenticated token (human|agent|ci).")
   reporter: TestResultReporter;
 
+  @doc("True when multiple entries in one report shared this automation_key (worst status kept).")
+  duplicate: boolean;
+
+  @doc("Number of report entries collapsed into this result (1 when not a duplicate group).")
+  @minValue(1)
+  occurrence_count: int32;
+
   @doc("True when this revision is the current result for (run_id, case_id).")
   is_current: boolean;
 
@@ -652,6 +662,100 @@ model TestResult {
 
   @doc("When this revision was recorded.")
   created_at: utcDateTime;
+}
+
+@doc("CI report format for bulk ingest (REQ-ING-001, REQ-ING-002).")
+union IngestFormat {
+  junit: "junit",
+  robot: "robot",
+}
+
+@doc("How a JUnit testcase maps to automation_key (REQ-ING-001).")
+union AutomationKeyRule {
+  @doc("Default: classname.name when classname is non-empty, otherwise name.")
+  classnameName: "classname_name",
+
+  @doc("Always use the testcase name attribute.")
+  name: "name",
+}
+
+@doc("Unmapped CI report entry (unknown automation_key). Never auto-creates cases (REQ-ING-003).")
+model UnmappedResult {
+  @doc("Unmapped result revision identifier.")
+  id: uuid;
+
+  @doc("Owning run identifier.")
+  run_id: uuid;
+
+  @doc("Computed automation_key that did not match a live case in the run snapshot.")
+  automation_key: string;
+
+  @doc("Raw display name from the report (testcase name / Robot test name).")
+  raw_name: string;
+
+  @doc("Mapped result status.")
+  status: TestResultStatus;
+
+  @doc("Optional duration in milliseconds.")
+  duration_ms?: int64;
+
+  @doc("Optional failure/error message body.")
+  error_message?: string;
+
+  @doc("True when multiple entries in one report shared this automation_key.")
+  duplicate: boolean;
+
+  @doc("Number of report entries collapsed into this unmapped row.")
+  @minValue(1)
+  occurrence_count: int32;
+
+  @doc("True when this revision is current for (run_id, automation_key).")
+  is_current: boolean;
+
+  @doc("When superseded, the id of the newer current revision.")
+  superseded_by?: uuid;
+
+  @doc("When this revision was recorded.")
+  created_at: utcDateTime;
+}
+
+@doc("Structured warning or non-fatal error from CI ingest (REQ-ING-006).")
+model IngestIssue {
+  @doc("Machine-oriented issue code (e.g. malformed_xml, unknown_project, xxe_rejected).")
+  code: string;
+
+  @doc("Human-readable explanation.")
+  message: string;
+}
+
+@doc("Bulk CI ingest response with counts and optional non-fatal issue summary.")
+model IngestReportResponse {
+  @doc("Run that received the ingest (created or existing).")
+  run_id?: uuid;
+
+  @doc("Owning project key when known.")
+  project_key?: ProjectKey;
+
+  @doc("Report format that was processed.")
+  format?: IngestFormat;
+
+  @doc("Entries matched to frozen snapshot cases and stored/updated as results.")
+  matched_count: int32;
+
+  @doc("Entries stored as current unmapped results.")
+  unmapped_count: int32;
+
+  @doc("Entries skipped because an identical current revision already existed.")
+  unchanged_count: int32;
+
+  @doc("True when the run was marked finished as part of this request.")
+  finished: boolean;
+
+  @doc("Non-fatal warnings (partial parse issues, etc.).")
+  warnings: IngestIssue[];
+
+  @doc("Non-fatal errors when non_fatal=true (malformed XML, unknown project, XXE). Empty on strict success.")
+  errors: IngestIssue[];
 }
 
 @doc("409 when a bare issue_key matches active links from more than one provider.")

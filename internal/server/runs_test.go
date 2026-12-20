@@ -85,6 +85,12 @@ func (f *runHandlerStore) SubmitTestResults(_ context.Context, _, _ uuid.UUID, i
 func (f *runHandlerStore) ListTestResults(context.Context, uuid.UUID, uuid.UUID, postgres.ListTestResultsParams) ([]postgres.TestResult, string, error) {
 	return f.results, "", nil
 }
+func (f *runHandlerStore) IngestReport(context.Context, uuid.UUID, postgres.IngestReportInput) (*postgres.IngestReportResult, error) {
+	return &postgres.IngestReportResult{RunID: f.run.ID}, nil
+}
+func (f *runHandlerStore) ListUnmappedResults(context.Context, uuid.UUID, uuid.UUID, postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {
+	return nil, "", nil
+}
 
 func TestRunHandlersErrorMapping(t *testing.T) {
 	t.Parallel()
