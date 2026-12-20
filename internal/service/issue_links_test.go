@@ -151,4 +151,84 @@ func TestGetIssueCoverageAmbiguousAndScopes(t *testing.T) {
 	}
 }
 
+func TestIssueLinkListDeleteAndCoveragePaths(t *testing.T) {
+	projectID := uuid.New()
+	tc := &postgres.TestCase{ID: uuid.New(), ProjectID: projectID, Code: "TC-ANDR-1"}
+	store := &fakeIssueStore{
+		tc:   tc,
+		list: []postgres.IssueLink{{ID: uuid.New(), Provider: "jira", IssueKey: "BCKND-1"}},
+		coverage: &postgres.IssueCoverage{
+			Provider: "jira", IssueKey: "BCKND-1",
+			Cases: []postgres.IssueCoverageCase{{LatestStatus: "passed"}},
+		},
+	}
+	svc := &service.IssueLinkService{Store: store}
+	rw := &auth.Principal{TenantID: uuid.New(), Name: "rw", ActorType: auth.ActorAgent, Scopes: []auth.Scope{auth.ScopeAgentRW}}
+	ro := &auth.Principal{TenantID: rw.TenantID, Name: "ro", ActorType: auth.ActorAgent, Scopes: []auth.Scope{auth.ScopeAgentRO}}
+
+	items, err := svc.ListIssueLinks(context.Background(), ro, tc.Code)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("list: %v %#v", err, items)
+	}
+	if err := svc.DeleteIssueLink(context.Background(), rw, tc.Code, uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteIssueLink(context.Background(), ro, tc.Code, uuid.New()); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("ro delete: %v", err)
+	}
+
+	_, err = svc.CreateIssueLink(context.Background(), rw, tc.Code, service.CreateIssueLinkInput{
+		Provider: "custom", IssueKey: "ANY-1", URL: strPtr("ftp://example.test/x"),
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("bad url: %v", err)
+	}
+
+	restricted := &auth.Principal{
+		TenantID: rw.TenantID, Name: "ro", ActorType: auth.ActorAgent,
+		Scopes: []auth.Scope{auth.ScopeAgentRO}, ProjectIDs: []uuid.UUID{uuid.New()},
+	}
+	if _, err := svc.ListIssueLinks(context.Background(), restricted, tc.Code); !errors.Is(err, service.ErrNotFound) {
+		t.Fatalf("restricted list: %v", err)
+	}
+
+	emptyAllow := &auth.Principal{
+		TenantID: rw.TenantID, Name: "ci", ActorType: auth.ActorCI,
+		Scopes: []auth.Scope{auth.ScopeCIIngest}, ProjectIDs: []uuid.UUID{},
+	}
+	out, err := svc.GetIssueCoverage(context.Background(), emptyAllow, "BCKND-1", nil, nil, nil, nil)
+	if err != nil || len(out.Cases) != 0 {
+		t.Fatalf("empty allowlist: %v %#v", err, out)
+	}
+
+	store.providers = nil
+	out, err = svc.GetIssueCoverage(context.Background(), ro, "NONE", nil, nil, strPtr("main"), nil)
+	if err != nil || len(out.Cases) != 0 || out.Branch != "main" {
+		t.Fatalf("empty coverage: %v %#v", err, out)
+	}
+
+	store.providers = []string{"jira"}
+	n := 2
+	prov := "jira"
+	ac := "AC2"
+	out, err = svc.GetIssueCoverage(context.Background(), ro, "BCKND-1", &prov, &ac, strPtr("feat"), &n)
+	if err != nil || out.Provider != "jira" {
+		t.Fatalf("explicit provider: %v %#v", err, out)
+	}
+	badN := 99
+	_, err = svc.GetIssueCoverage(context.Background(), ro, "BCKND-1", &prov, nil, nil, &badN)
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("last_n: %v", err)
+	}
+	badProv := "Bad"
+	_, err = svc.GetIssueCoverage(context.Background(), ro, "BCKND-1", &badProv, nil, nil, nil)
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("bad provider: %v", err)
+	}
+	_, err = svc.GetIssueCoverage(context.Background(), ro, "  ", nil, nil, nil, nil)
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("empty key: %v", err)
+	}
+}
+
 func strPtr(s string) *string { return &s }

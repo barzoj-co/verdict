@@ -49,7 +49,7 @@ func (a *PublicAPI) CreateIssueLink(ctx context.Context, request publicapi.Creat
 		return publicapi.CreateIssueLink400JSONResponse(problem("Bad Request", 400)), nil
 	}
 	in := service.CreateIssueLinkInput{
-		Provider: string(request.Body.Provider),
+		Provider: request.Body.Provider,
 		IssueKey: request.Body.IssueKey,
 		ACID:     request.Body.AcId,
 		URL:      request.Body.Url,
@@ -113,7 +113,7 @@ func (a *PublicAPI) GetIssueCoverage(ctx context.Context, request publicapi.GetI
 	}
 	var provider *string
 	if request.Params.Provider != nil {
-		s := string(*request.Params.Provider)
+		s := *request.Params.Provider
 		provider = &s
 	}
 	var lastN *int
@@ -134,10 +134,10 @@ func (a *PublicAPI) GetIssueCoverage(ctx context.Context, request publicapi.GetI
 	var ambiguous *service.AmbiguousProvidersError
 	if errors.As(err, &ambiguous) {
 		return publicapi.GetIssueCoverage409JSONResponse{
-			Type:                "about:blank",
-			Title:               "Conflict",
-			Status:              409,
-			CandidateProviders:  append([]string(nil), ambiguous.Candidates...),
+			Type:               "about:blank",
+			Title:              "Conflict",
+			Status:             409,
+			CandidateProviders: append([]string(nil), ambiguous.Candidates...),
 		}, nil
 	}
 	if err != nil {
@@ -151,7 +151,7 @@ func mapIssueLink(l postgres.IssueLink) publicapi.VerdictCommonIssueLink {
 		Id:                 l.ID,
 		TestCaseId:         l.TestCaseID,
 		TestCaseCode:       l.TestCaseCode,
-		Provider:           publicapi.VerdictCommonIssueProviderSlug(l.Provider),
+		Provider:           l.Provider,
 		IssueKey:           l.IssueKey,
 		AcId:               l.ACID,
 		Url:                l.URL,
@@ -167,16 +167,16 @@ func mapIssueCoverage(c postgres.IssueCoverage) publicapi.VerdictCommonIssueCove
 		AcId:     c.ACID,
 		Cases:    make([]publicapi.VerdictCommonIssueCoverageCase, 0, len(c.Cases)),
 		Summary: publicapi.VerdictCommonIssueCoverageSummary{
-			TotalCases: int32(c.Summary.TotalCases),
-			Passed:     int32(c.Summary.Passed),
-			Failed:     int32(c.Summary.Failed),
-			Blocked:    int32(c.Summary.Blocked),
-			Skipped:    int32(c.Summary.Skipped),
-			NotRun:     int32(c.Summary.NotRun),
+			TotalCases: int32(c.Summary.TotalCases), // #nosec G115 -- coverage counts stay within int32
+			Passed:     int32(c.Summary.Passed),     // #nosec G115 -- coverage counts stay within int32
+			Failed:     int32(c.Summary.Failed),     // #nosec G115 -- coverage counts stay within int32
+			Blocked:    int32(c.Summary.Blocked),    // #nosec G115 -- coverage counts stay within int32
+			Skipped:    int32(c.Summary.Skipped),    // #nosec G115 -- coverage counts stay within int32
+			NotRun:     int32(c.Summary.NotRun),     // #nosec G115 -- coverage counts stay within int32
 		},
 	}
 	if c.Provider != "" {
-		p := publicapi.VerdictCommonIssueProviderSlug(c.Provider)
+		p := c.Provider
 		out.Provider = &p
 	}
 	if c.Branch != "" {
@@ -187,8 +187,8 @@ func mapIssueCoverage(c postgres.IssueCoverage) publicapi.VerdictCommonIssueCove
 		mapped := publicapi.VerdictCommonIssueCoverageCase{
 			TestCaseId:   it.TestCaseID,
 			TestCaseCode: it.TestCaseCode,
-			ProjectKey:   publicapi.VerdictCommonProjectKey(it.ProjectKey),
-			Provider:     publicapi.VerdictCommonIssueProviderSlug(it.Provider),
+			ProjectKey:   it.ProjectKey,
+			Provider:     it.Provider,
 			IssueKey:     it.IssueKey,
 			AcId:         it.ACID,
 			LatestStatus: publicapi.VerdictCommonCoverageResultStatus(it.LatestStatus),

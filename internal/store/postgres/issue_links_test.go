@@ -1,0 +1,132 @@
+package postgres_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/barzoj-co/verdict/internal/auth"
+	"github.com/barzoj-co/verdict/internal/store/postgres"
+)
+
+func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "iss-"+uuid.NewString()[:8], "Issues", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	actor, actorType := "admin", "human"
+
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "TMS", Name: "TMS", Description: "d", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite, err := store.CreateSuite(ctx, tenantID, postgres.CreateSuiteInput{
+		ProjectID: proj.ID, Name: "Core", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc, err := store.CreateTestCase(ctx, tenantID, postgres.CreateTestCaseInput{
+		ProjectID: proj.ID, SuiteID: &suite.ID, Title: "Login", Priority: "medium", Status: "active", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ac := "AC2"
+	url := "https://example.test/browse/BCKND-426"
+	created, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac, URL: &url,
+		VerificationStatus: "unverified", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil || !created.Created {
+		t.Fatalf("create: %#v err=%v", created, err)
+	}
+
+	dup, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac, VerificationStatus: "verified", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil || dup.Created || dup.Link.ID != created.Link.ID {
+		t.Fatalf("idempotent: %#v err=%v", dup, err)
+	}
+
+	listed, err := store.ListIssueLinks(ctx, tenantID, tc.ID.String())
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("list: %#v err=%v", listed, err)
+	}
+
+	if err := store.DeleteIssueLink(ctx, tenantID, tc.Code, created.Link.ID, actor, actorType); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = store.ListIssueLinks(ctx, tenantID, tc.Code)
+	if err != nil || len(listed) != 0 {
+		t.Fatalf("list after unlink: %#v err=%v", listed, err)
+	}
+	active, total, err := store.CountIssueLinksIncludingDeleted(ctx, tenantID, tc.ID)
+	if err != nil || active != 0 || total != 1 {
+		t.Fatalf("counts active=%d total=%d err=%v", active, total, err)
+	}
+
+	relink, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
+		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac, VerificationStatus: "unverified", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil || !relink.Created || relink.Link.ID == created.Link.ID {
+		t.Fatalf("relink: %#v err=%v", relink, err)
+	}
+
+	_, err = store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
+		Provider: "github", IssueKey: "acme-co/core#42", VerificationStatus: "unverified", CreatedBy: actor,
+	}, actor, actorType)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	providers, err := store.DistinctProvidersForIssue(ctx, tenantID, "BCKND-426", &ac, false, nil)
+	if err != nil || len(providers) != 1 || providers[0] != "jira" {
+		t.Fatalf("providers: %v err=%v", providers, err)
+	}
+
+	empty, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
+		IssueKey: "NONE-1", Provider: "custom",
+	})
+	if err != nil || len(empty.Cases) != 0 {
+		t.Fatalf("empty coverage: %#v err=%v", empty, err)
+	}
+
+	cov, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
+		IssueKey: "BCKND-426", Provider: "jira", ACID: &ac, LastN: 2,
+	})
+	if err != nil || len(cov.Cases) != 1 || cov.Cases[0].LatestStatus != "not-run" {
+		t.Fatalf("coverage not-run: %#v err=%v", cov, err)
+	}
+
+	restricted, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
+		IssueKey: "BCKND-426", Provider: "jira", Restrict: true, AllowedIDs: []uuid.UUID{uuid.New()},
+	})
+	if err != nil || len(restricted.Cases) != 0 {
+		t.Fatalf("restricted coverage: %#v err=%v", restricted, err)
+	}
+
+	if err := store.DeleteIssueLink(ctx, tenantID, tc.Code, uuid.New(), actor, actorType); err == nil {
+		t.Fatal("expected not found for missing link")
+	}
+	if _, err := store.ListIssueLinks(ctx, tenantID, "TC-TMS-999"); err == nil {
+		t.Fatal("expected not found for missing case")
+	}
+}
