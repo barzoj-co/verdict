@@ -382,6 +382,12 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 		if invalid.Code != http.StatusBadRequest {
 			t.Fatalf("invalid format must stay 400: got %d %s", invalid.Code, invalid.Body.String())
 		}
+		invalidMissing := mustJSON(t, mux, http.MethodPost, "/v1/projects/NOPE/ingests", ciTok.Secret, map[string]any{
+			"format": "csv", "xml": partial,
+		})
+		if invalidMissing.Code != http.StatusBadRequest {
+			t.Fatalf("invalid format on unknown project must stay 400: got %d %s", invalidMissing.Code, invalidMissing.Body.String())
+		}
 		skippedOnly := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests", ciTok.Secret, map[string]any{
 			"format": "junit",
 			"xml":    `<testsuites><testsuite><testcase classname="pkg.Class" time="0.01"/></testsuite></testsuites>`,

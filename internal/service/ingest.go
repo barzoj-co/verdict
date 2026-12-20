@@ -57,6 +57,9 @@ func (s *RunService) IngestProjectReport(ctx context.Context, p *auth.Principal,
 	if err := s.checkPayloadSize(in); err != nil {
 		return nil, err
 	}
+	if err := validateIngestOptions(in); err != nil {
+		return nil, err
+	}
 
 	proj, err := s.Store.GetProjectByKey(ctx, p.TenantID, projectKey, false)
 	if err != nil {
@@ -98,6 +101,9 @@ func (s *RunService) IngestRunReport(ctx context.Context, p *auth.Principal, run
 	}
 	out := &IngestReportOutcome{Warnings: []IngestIssue{}, Errors: []IngestIssue{}}
 	if err := s.checkPayloadSize(in); err != nil {
+		return nil, err
+	}
+	if err := validateIngestOptions(in); err != nil {
 		return nil, err
 	}
 
@@ -169,26 +175,37 @@ func effectiveMax(maxBytes int64) int64 {
 	return maxBytes
 }
 
-func (s *RunService) parseReport(in IngestReportInput) (*ingest.ParseResult, error) {
+func validateIngestOptions(in IngestReportInput) error {
 	format := strings.ToLower(strings.TrimSpace(in.Format))
-	payload := []byte(in.XML)
 	switch format {
 	case "junit":
-		rule := ingest.KeyRuleClassnameName
 		switch strings.TrimSpace(in.KeyRule) {
-		case string(ingest.KeyRuleName):
-			rule = ingest.KeyRuleName
-		case "", string(ingest.KeyRuleClassnameName):
-			// default classname_name
+		case "", string(ingest.KeyRuleClassnameName), string(ingest.KeyRuleName):
+			return nil
 		default:
-			return nil, fmt.Errorf("%w: invalid key_rule", ErrInvalid)
+			return fmt.Errorf("%w: invalid key_rule", ErrInvalid)
 		}
-		return ingest.ParseJUnit(payload, rule)
 	case "robot":
-		return ingest.ParseRobot(payload)
+		return nil
 	default:
-		return nil, fmt.Errorf("%w: format must be junit or robot", ErrInvalid)
+		return fmt.Errorf("%w: format must be junit or robot", ErrInvalid)
 	}
+}
+
+func (s *RunService) parseReport(in IngestReportInput) (*ingest.ParseResult, error) {
+	if err := validateIngestOptions(in); err != nil {
+		return nil, err
+	}
+	format := strings.ToLower(strings.TrimSpace(in.Format))
+	payload := []byte(in.XML)
+	if format == "robot" {
+		return ingest.ParseRobot(payload)
+	}
+	rule := ingest.KeyRuleClassnameName
+	if strings.TrimSpace(in.KeyRule) == string(ingest.KeyRuleName) {
+		rule = ingest.KeyRuleName
+	}
+	return ingest.ParseJUnit(payload, rule)
 }
 
 func (s *RunService) mapParseErr(out *IngestReportOutcome, nonFatal bool, err error) (*IngestReportOutcome, error) {
