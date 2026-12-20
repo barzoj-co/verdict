@@ -66,12 +66,18 @@ type Options struct {
 
 // MountPublic registers public strict handlers on mux.
 func MountPublic(mux publicapi.ServeMux, public *PublicAPI) {
-	publicapi.HandlerFromMux(publicapi.NewStrictHandler(public, nil), mux)
+	publicapi.HandlerFromMux(publicapi.NewStrictHandlerWithOptions(public, nil, publicapi.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc:  requestErrorHandler,
+		ResponseErrorHandlerFunc: responseErrorHandler,
+	}), mux)
 }
 
 // MountOperator registers operator strict handlers on mux.
 func MountOperator(mux operatorapi.ServeMux, operator *OperatorAPI) {
-	operatorapi.HandlerFromMux(operatorapi.NewStrictHandler(operator, nil), mux)
+	operatorapi.HandlerFromMux(operatorapi.NewStrictHandlerWithOptions(operator, nil, operatorapi.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc:  requestErrorHandler,
+		ResponseErrorHandlerFunc: responseErrorHandler,
+	}), mux)
 }
 
 // NewPublicMux mounts public strict handlers on a stdlib ServeMux.

@@ -53,7 +53,7 @@ Handlers are generated `strict-server` adapters on stdlib `net/http`. Public and
 
 ### Errors & pagination
 
-- 4xx/5xx responses use RFC 7807-inspired `ProblemDetails`. Validation and domain client errors populate `detail` with a short actionable message derived from known service sentinels (`invalid`, `conflict`, …). Raw SQL, driver, and stack internals are never returned.
+- 4xx/5xx responses use RFC 7807-inspired `ProblemDetails`. Validation and domain client errors populate `detail` with a short actionable message derived from known service sentinels (`invalid`, `conflict`, …). Raw SQL, driver, and stack internals are never returned. Unmapped strict-handler errors (`return nil, err`) and request bind/decode failures are handled by custom `RequestErrorHandlerFunc` / `ResponseErrorHandlerFunc` on both public and operator mounts: the real error is logged server-side (`slog`) and the client receives a generic `application/problem+json` `ProblemDetails` (`400` or `500`) — never `err.Error()`.
 - Cursor-paginated list endpoints (`GET` test-cases, audit-log, search cases/suites, runs, results, unmapped-results) share store helper `ResolveUUIDCursor` / search cursor decode. A non-empty `cursor` that is malformed, undecodable, or references an ID not visible under the caller's tenant RLS returns **`400 Bad Request`** with `detail` (never silently rewinds to page 1). Empty/omitted `cursor` starts at page 1.
 
 Auth rules:

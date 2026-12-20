@@ -151,6 +151,9 @@ func (f *catalogFakeStore) CreateTestCase(_ context.Context, tenantID uuid.UUID,
 	if f.invalidRef {
 		return nil, postgres.ErrInvalidRef
 	}
+	if in.AutomationKey != nil && f.tc.AutomationKey != nil && *in.AutomationKey == *f.tc.AutomationKey {
+		return nil, postgres.ErrConflict
+	}
 	f.tc = postgres.TestCase{
 		TenantID: tenantID, ID: uuid.New(), ProjectID: in.ProjectID, ProjectKey: f.project.Key,
 		SuiteID: in.SuiteID, Code: "TC-" + f.project.Key + "-1", Title: in.Title, Description: in.Description,
@@ -513,6 +516,26 @@ func TestCatalogAutomationKeyTrim(t *testing.T) {
 	cleared, err := svc.UpdateTestCase(ctx, rw, created.Code, UpdateTestCaseInput{Version: &ver2, AutomationKey: &ws})
 	if err != nil || cleared.AutomationKey != nil {
 		t.Fatalf("update whitespace → NULL: %#v err=%v", cleared, err)
+	}
+}
+
+func TestCatalogAutomationKeyPaddedConflictsWithExisting(t *testing.T) {
+	t.Parallel()
+	store := &catalogFakeStore{}
+	svc := &CatalogService{Store: store}
+	ctx := context.Background()
+	admin := &auth.Principal{TenantID: uuid.New(), Name: "admin", ActorType: auth.ActorHuman, Scopes: []auth.Scope{auth.ScopeAdmin}}
+	rw := &auth.Principal{TenantID: admin.TenantID, Name: "rw", ActorType: auth.ActorAgent, Scopes: []auth.Scope{auth.ScopeAgentRW}}
+	if _, err := svc.CreateProject(ctx, admin, "TMS", "TMS", nil); err != nil {
+		t.Fatal(err)
+	}
+	key := "key"
+	if _, err := svc.CreateTestCase(ctx, rw, "TMS", CreateTestCaseInput{Title: "first", AutomationKey: &key}); err != nil {
+		t.Fatal(err)
+	}
+	padded := " key "
+	if _, err := svc.CreateTestCase(ctx, rw, "TMS", CreateTestCaseInput{Title: "second", AutomationKey: &padded}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("\" key \" after trim should conflict with \"key\": %v", err)
 	}
 }
 
