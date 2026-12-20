@@ -127,6 +127,35 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 		if resp.MatchedCount != 4 || resp.UnmappedCount != 1 || resp.RunID == "" || !resp.Finished {
 			t.Fatalf("ingest resp: %+v", resp)
 		}
+		// Re-ingest with finish=true must stay idempotent and not duplicate test_run.finish.
+		again := mustJSON(t, mux, http.MethodPost, "/v1/runs/"+resp.RunID+"/ingests", ciTok.Secret, map[string]any{
+			"format": "junit", "xml": xml, "finish": true,
+		})
+		if again.Code != http.StatusOK {
+			t.Fatalf("re-ingest: %d %s", again.Code, again.Body.String())
+		}
+		var againResp ingestResp
+		mustDecode(t, again.Body, &againResp)
+		if againResp.Finished {
+			t.Fatalf("re-ingest finish=true must not re-transition: %+v", againResp)
+		}
+		audit := mustJSON(t, mux, http.MethodGet, "/v1/audit-log?action=test_run.finish&limit=50", adminA.Secret, nil)
+		var page struct {
+			Items []struct {
+				Action   string `json:"action"`
+				EntityID string `json:"entity_id"`
+			} `json:"items"`
+		}
+		mustDecode(t, audit.Body, &page)
+		finishCount := 0
+		for _, item := range page.Items {
+			if item.Action == "test_run.finish" && item.EntityID == resp.RunID {
+				finishCount++
+			}
+		}
+		if finishCount != 1 {
+			t.Fatalf("expected exactly 1 finish audit after re-ingest, got %d in %s", finishCount, audit.Body.String())
+		}
 		got := mustJSON(t, mux, http.MethodGet, "/v1/runs/"+resp.RunID, roTok.Secret, nil)
 		if got.Code != http.StatusOK {
 			t.Fatalf("get run: %d %s", got.Code, got.Body.String())

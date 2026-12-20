@@ -233,24 +233,17 @@ func ingestReportTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in Inges
 
 	// Finish only when the ingest had at least one valid entry (newly stored or
 	// idempotent unchanged). Reports with only skipped/invalid entries stay running.
+	// finishRunTx writes test_run.finish only on the running → finished transition.
 	storedOrPresent := matchedWritten + unmappedWritten + unchanged
 	finished := false
 	if in.Finish && storedOrPresent > 0 {
-		tag, err := tx.Exec(ctx, `
-				UPDATE test_runs
-				SET status = 'finished', finished_at = COALESCE(finished_at, now())
-				WHERE id = $1 AND deleted_at IS NULL`, in.RunID)
+		transitioned, err := finishRunTx(ctx, tx, tenantID, in.RunID, in.Actor, in.ActorType, map[string]any{
+			"via": "ci_ingest",
+		})
 		if err != nil {
 			return nil, err
 		}
-		if tag.RowsAffected() > 0 {
-			finished = true
-			if err := insertAudit(ctx, tx, tenantID, in.Actor, in.ActorType, "test_run.finish", "test_run", in.RunID.String(), map[string]any{
-				"via": "ci_ingest",
-			}); err != nil {
-				return nil, err
-			}
-		}
+		finished = transitioned
 	}
 
 	var currentMatched, currentUnmapped int32

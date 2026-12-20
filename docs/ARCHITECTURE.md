@@ -236,11 +236,11 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 ### Domain schema
 
 - `tenants` — operator-managed registry
-- `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete)
+- `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete); migration `013` column `UPDATE` on `revoked_at`/`revoked_by`/`last_used_at` only for `verdict_app`, plus `BEFORE UPDATE OR DELETE` trigger blocking credential/identity mutation, un-revoke, `revoked_by` without/after revoke, non-monotonic `last_used_at`, and physical delete
 - `projects` — per-tenant keys; `suite_seq` / `case_seq` monotonic counters
 - `test_suites` — nestable tree; codes `TS-<KEY>-<n>`
 - `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; weighted `search_tsv` generated column (migration `010`); `current_revision`; no `requirement_refs`
-- `test_case_revisions` — append-only JSON snapshots
+- `test_case_revisions` — append-only JSON snapshots; migration `013` `BEFORE UPDATE OR DELETE` immutability trigger (in addition to grant-only protection)
 - `issue_links` — tracker-agnostic links (`provider`, `external_key`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migration `009`); trigram index on active `external_key` (migration `010`)
 - `test_suites` — trigram indexes on `code`/`name` (migration `010`)
 - `test_runs` — unified runs (`source` manual|ci; `status` running|finished; nullable `suite_id`; `scope_kind` / `scope_filter`; `started_at` / `finished_at`; migration `011`). Migration `011` disables FORCE RLS for backfill, rewrites legacy `open`/`completed`/`cancelled` to `running`/`finished` and leftover `mixed` source to `ci`, then restores FORCE RLS
@@ -248,13 +248,13 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `test_results` — revision rows with `is_current` / `superseded_by` / `reporter` / richer payload fields; statuses include `error` (and legacy `retest` for coverage); `SELECT`/`INSERT` and column `UPDATE` on `is_current`/`superseded_by` only for `verdict_app` (no `DELETE`); migration `011` collapses legacy duplicate rows per `(run, case)` to one current revision before the unique index; coverage reads filter `is_current`
 - `ci_ingests` — append-only ingest attempt log (`format`, `payload_sha256`, matched/unmapped counts)
 - `unmapped_results` — append-only unknown-key revisions (`automation_key`, `raw_name`, `duplicate`, `occurrence_count`, `is_current` / `superseded_by`); migration `012` column `UPDATE` on `is_current`/`superseded_by` only for `verdict_app` (no `DELETE`)
-- `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
+- `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`; migration `013` `BEFORE UPDATE OR DELETE` immutability trigger (in addition to grant-only protection)
 
-Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`. Run create/finish and result create/supersede write `test_run.create` / `test_run.finish` / `test_result.create` / `test_result.supersede`. CI ingest writes `ci_ingest.create` plus matched/unmapped create/supersede audits; optional finish via ingest also writes `test_run.finish`.
+Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row. Issue-link create/unlink write `issue_link.create` / `issue_link.delete`. Run create/finish and result create/supersede write `test_run.create` / `test_run.finish` / `test_result.create` / `test_result.supersede`. CI ingest writes `ci_ingest.create` plus matched/unmapped create/supersede audits; optional finish via ingest also writes `test_run.finish` **only** when the run actually transitions from `running` to `finished` (shared `finishRunTx`; repeated finish / `finish=true` re-ingest is idempotent and does not duplicate the audit row).
 
 ### Enforcement
 
-Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant isolation policies for `verdict_app`. Helper-role policies exist only to back the SECURITY DEFINER functions above. Runtime grants remain: mutable tables `SELECT/INSERT/UPDATE`; append-only tables `SELECT/INSERT`; zero `DELETE` / `TRUNCATE` for `verdict_app`.
+Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant isolation policies for `verdict_app`. Helper-role policies exist only to back the SECURITY DEFINER functions above. Runtime grants remain: mutable tables `SELECT/INSERT/UPDATE` (with column-level `UPDATE` where noted); append-only tables `SELECT/INSERT`; zero `DELETE` / `TRUNCATE` for `verdict_app`. Database triggers additionally reject `UPDATE`/`DELETE` on `audit_log`, `test_case_revisions`, and forbidden `api_tokens` mutations even if a role somehow holds broader privileges.
 
 `internal/archtest` confines `pgx` / `database/sql` to `internal/store/postgres` (and `test/`).
 

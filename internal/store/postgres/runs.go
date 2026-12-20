@@ -430,30 +430,47 @@ func (s *Store) ListTestRuns(ctx context.Context, tenantID, projectID uuid.UUID,
 	return out, next, nil
 }
 
+// finishRunTx atomically transitions a run from running → finished and writes
+// a single test_run.finish audit row only when that transition occurs.
+// Returns true when the status changed. Already-finished runs return false
+// without inserting a duplicate audit entry.
+func finishRunTx(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, actor, actorType string, details map[string]any) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		UPDATE test_runs
+		SET status = 'finished', finished_at = COALESCE(finished_at, now())
+		WHERE tenant_id = $1
+		  AND id = $2
+		  AND status = 'running'
+		  AND deleted_at IS NULL`, tenantID, runID)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	if err := insertAudit(ctx, tx, tenantID, actor, actorType, "test_run.finish", "test_run", runID.String(), details); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // FinishTestRun marks a run finished and sets finished_at.
+// Calling finish on an already-finished run is idempotent and does not
+// append a second test_run.finish audit row.
 func (s *Store) FinishTestRun(ctx context.Context, tenantID, runID uuid.UUID, actor, actorType string) (*TestRun, error) {
 	var out TestRun
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
-			UPDATE test_runs tr
-			SET status = 'finished', finished_at = COALESCE(tr.finished_at, now())
-			FROM projects p
-			WHERE tr.id = $1
-			  AND tr.deleted_at IS NULL
-			  AND tr.status IN ('running', 'finished')
-			  AND p.tenant_id = tr.tenant_id
-			  AND p.id = tr.project_id
-			  AND p.deleted_at IS NULL`, runID)
-		if err != nil {
+		if _, err := finishRunTx(ctx, tx, tenantID, runID, actor, actorType, nil); err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
+		// loadTestRun requires a live (non-deleted) project; missing/deleted → ErrNotFound.
+		if err := loadTestRun(ctx, tx, tenantID, runID, &out); err != nil {
+			return err
+		}
+		if out.Status != "finished" {
 			return ErrNotFound
 		}
-		if err := insertAudit(ctx, tx, tenantID, actor, actorType, "test_run.finish", "test_run", runID.String(), nil); err != nil {
-			return err
-		}
-		return loadTestRun(ctx, tx, tenantID, runID, &out)
+		return nil
 	})
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrNotFound
