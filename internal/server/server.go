@@ -22,6 +22,7 @@ type PublicAPI struct {
 	Auth       *service.AuthService
 	Catalog    *service.CatalogService
 	IssueLinks *service.IssueLinkService
+	Search     *service.SearchService
 }
 
 // OperatorAPI implements the generated operator strict-server interface.

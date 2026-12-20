@@ -32,8 +32,9 @@ func issueLinksMux(t *testing.T, reg *issueprovider.Registry) (http.Handler, *po
 	authSvc := &service.AuthService{Store: store}
 	catalogSvc := &service.CatalogService{Store: store}
 	issueLinkSvc := &service.IssueLinkService{Store: store, Registry: reg}
+	searchSvc := &service.SearchService{Store: store}
 	mux := server.NewMuxWithAuth(
-		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc},
+		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc},
 		&server.OperatorAPI{Auth: authSvc},
 		server.Options{OperatorKey: e2eOperatorKey, Tokens: store},
 	)
