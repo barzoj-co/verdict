@@ -190,8 +190,10 @@ Query params for cases (all combinable): optional `q`, `project` (key or UUID), 
 
 - Tokenization uses PostgreSQL `'simple'` (no English stemming) so mixed English/Russian and identifiers like `BCKND-426` / `signup_onboarding` match intact.
 - Case codes match via prefix/exact `ILIKE` only (never mid-string), so `ANDR-17` can hit an active issue link without colliding with `TC-ANDR-17`.
-- Other fields use FTS (`plainto_tsquery('simple', q)`) plus escaped `ILIKE` substrings; special characters are parameterized/escaped and always return `200`.
+- Other fields match via three OR arms: FTS (`plainto_tsquery('simple', q)` / `@@`), escaped `ILIKE` substrings, and word-level `pg_trgm` fuzzy matching (`<%`) on indexed `title`, `automation_key`, and active issue keys. Special characters are parameterized/escaped and always return `200`.
+- Fuzzy matching runs only when the trimmed query has at least 3 Unicode runes. Inside the read transaction the store sets `pg_trgm.word_similarity_threshold = 0.4` (via `set_config(..., true)`) so GIN `gin_trgm_ops` indexes can accelerate `<%` while still accepting 1-edit typos on short words (e.g. `tenat` → `tenant`; default threshold `0.6` is too strict). A length-aware word recheck (`|len(word)-len(q)| ≤ 2`) rejects short-token false positives such as issue-key query `ANDR-17` matching title token `andr`. Whole-title `similarity` / `%` is not used (multi-word titles score too low).
 - Weighted `search_tsv` (migration `010`): `A` automation_key, `B` title, `C` preconditions/expected_result/description, `D` steps JSON text. Tags match via escaped `ILIKE` (array casts are not immutable for generated columns). Active issue keys are joined live into rank weight `A`. Identifier/title boosts rank above step-body-only hits.
+- Ranking order with `q`: exact / FTS identifier boosts, then `ILIKE` field boosts, then a small continuous word-similarity contribution for fuzzy-only hits (well below `ILIKE` floors), with deterministic `updated_at DESC, id DESC` tie-break for cursor pagination.
 - Soft-deleted projects, cases, suites, and issue links are excluded. Reads use live tables / generated `search_tsv` (read-your-writes).
 - Without `q`, order is `updated_at DESC, id DESC`; with `q`, `rank DESC, updated_at DESC, id DESC`. Cursors are opaque base64url JSON.
 

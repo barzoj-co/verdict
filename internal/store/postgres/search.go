@@ -7,15 +7,35 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
 const (
-	searchDefaultLimit = 50
-	searchMaxLimit     = 200
+	searchDefaultLimit            = 50
+	searchMaxLimit                = 200
+	searchFuzzyMinRunes           = 3
+	searchFuzzyMaxLenDelta        = 2
+	searchWordSimilarityThreshold = "0.4"
 )
+
+// fuzzyWordMatchSQL is an indexable <% probe plus a length-aware word recheck.
+// The recheck avoids issue-key queries (e.g. ANDR-17) matching short title
+// tokens (e.g. "andr") while still accepting 1-edit typos (tenat → tenant).
+func fuzzyWordMatchSQL(qIdx int, columnExpr string) string {
+	return fmt.Sprintf(`(
+				$%d <%% (%s)
+				AND EXISTS (
+					SELECT 1
+					FROM regexp_split_to_table(%s, '[^[:alnum:]]+') AS _fw(word)
+					WHERE char_length(_fw.word) >= %d
+					  AND abs(char_length(_fw.word) - char_length($%d::text)) <= %d
+					  AND word_similarity($%d, _fw.word) >= %s::float8
+				)
+			)`, qIdx, columnExpr, columnExpr, searchFuzzyMinRunes, qIdx, searchFuzzyMaxLenDelta, qIdx, searchWordSimilarityThreshold)
+}
 
 // SearchTestCasesParams filters cross-project test case search.
 type SearchTestCasesParams struct {
@@ -104,7 +124,19 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 
 	var out []TestCase
 	var next string
+	useFuzzy := q != "" && utf8.RuneCountInString(q) >= searchFuzzyMinRunes
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		if useFuzzy {
+			// Prefer GIN-accelerated <% ; threshold is transaction-local so the
+			// default 0.6 does not reject 1-edit typos on short words (~0.44).
+			if _, err := tx.Exec(ctx,
+				`SELECT set_config('pg_trgm.word_similarity_threshold', $1, true)`,
+				searchWordSimilarityThreshold,
+			); err != nil {
+				return fmt.Errorf("postgres: set word_similarity_threshold: %w", err)
+			}
+		}
+
 		args := []any{}
 		add := func(v any) int {
 			args = append(args, v)
@@ -189,6 +221,48 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 			qIdx := add(q)
 			prefixIdx := add(prefix)
 			substrIdx := add(substr)
+
+			fuzzyArm := ""
+			fuzzyRank := ""
+			if useFuzzy {
+				// Word-level trigram (<%) on indexed title / automation_key / issue keys.
+				// Fuzzy-only hits keep a low continuous score so exact/FTS/ILIKE stay above.
+				titleFuzzy := fuzzyWordMatchSQL(qIdx, "tc.title")
+				autoFuzzy := fuzzyWordMatchSQL(qIdx, "tc.automation_key")
+				issueFuzzy := fuzzyWordMatchSQL(qIdx, "ilz.external_key")
+				issueRankFuzzy := fuzzyWordMatchSQL(qIdx, "ilzr.external_key")
+				fuzzyArm = fmt.Sprintf(`
+				OR %s
+				OR (tc.automation_key IS NOT NULL AND %s)
+				OR EXISTS (
+					SELECT 1 FROM issue_links ilz
+					WHERE ilz.tenant_id = tc.tenant_id
+					  AND ilz.test_case_id = tc.id
+					  AND ilz.deleted_at IS NULL
+					  AND %s
+				)`, titleFuzzy, autoFuzzy, issueFuzzy)
+				fuzzyRank = fmt.Sprintf(`
+				+ CASE
+					WHEN %s THEN word_similarity($%d, tc.title) * 0.05
+					ELSE 0
+				  END
+				+ CASE
+					WHEN tc.automation_key IS NOT NULL AND %s
+					THEN word_similarity($%d, tc.automation_key) * 0.04
+					ELSE 0
+				  END
+				+ CASE
+					WHEN EXISTS (
+						SELECT 1 FROM issue_links ilzr
+						WHERE ilzr.tenant_id = tc.tenant_id
+						  AND ilzr.test_case_id = tc.id
+						  AND ilzr.deleted_at IS NULL
+						  AND %s
+					) THEN 0.04
+					ELSE 0
+				  END`, titleFuzzy, qIdx, autoFuzzy, qIdx, issueRankFuzzy)
+			}
+
 			filter += fmt.Sprintf(`
 			  AND (
 				(
@@ -213,7 +287,8 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 						OR ilm.external_key ILIKE $%d ESCAPE '\'
 					  )
 				)
-			  )`, qIdx, qIdx, prefixIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, qIdx, prefixIdx)
+				%s
+			  )`, qIdx, qIdx, prefixIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, substrIdx, qIdx, prefixIdx, fuzzyArm)
 
 			rankExpr = fmt.Sprintf(`(
 				COALESCE(
@@ -248,7 +323,8 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 				  END
 				+ CASE WHEN tc.title ILIKE $%d ESCAPE '\' THEN 40 ELSE 0 END
 				+ CASE WHEN COALESCE(array_to_string(tc.tags, ' '), '') ILIKE $%d ESCAPE '\' THEN 20 ELSE 0 END
-			)`, qIdx, qIdx, prefixIdx, qIdx, substrIdx, qIdx, prefixIdx, substrIdx, substrIdx)
+				%s
+			)`, qIdx, qIdx, prefixIdx, qIdx, substrIdx, qIdx, prefixIdx, substrIdx, substrIdx, fuzzyRank)
 		}
 
 		orderBy := `tc.updated_at DESC, tc.id DESC`

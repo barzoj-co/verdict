@@ -334,6 +334,105 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 }
 
+func TestSearchFuzzyTypoTolerance(t *testing.T) {
+	// Regression for word-level pg_trgm (<%) wiring: tenat → tenant.
+	mux := searchMux(t)
+	admin := provisionTenant(t, mux, "srch-fz-"+uuid.NewString()[:8])
+	roTok := createToken(t, mux, admin.Secret, map[string]any{
+		"name": "ro", "actor_type": "agent", "scopes": []string{"agent:ro"},
+	})
+	rwTok := createToken(t, mux, admin.Secret, map[string]any{
+		"name": "rw", "actor_type": "agent", "scopes": []string{"agent:rw"},
+	})
+
+	mustCreateProject(t, mux, admin.Secret, "FZ", "Fuzzy search")
+
+	tenantCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
+		"title": "tenant isolation checks", "status": "active",
+	})
+	exactCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
+		"title": "tenat exact title", "status": "active",
+	})
+	quietCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
+		"title": "sunny landlord flow", "status": "active",
+	})
+	autoKey := "tenant_provision_flow"
+	autoCase := mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
+		"title": "unrelated automation title", "status": "active",
+		"automation_key": autoKey,
+	})
+
+	t.Run("typo_matches_tenant", func(t *testing.T) {
+		items := searchCases(t, mux, roTok.Secret, url.Values{"q": {"tenat"}})
+		if !containsCode(items, tenantCase.Code) {
+			t.Fatalf("q=tenat should match tenant title: %v", codes(items))
+		}
+		if !containsCode(items, autoCase.Code) {
+			t.Fatalf("q=tenat should fuzzy-match automation_key: %v", codes(items))
+		}
+	})
+
+	t.Run("exact_ranks_above_fuzzy", func(t *testing.T) {
+		items := searchCases(t, mux, roTok.Secret, url.Values{"q": {"tenat"}})
+		idxExact, idxFuzzy := -1, -1
+		for i, it := range items {
+			if it.Code == exactCase.Code {
+				idxExact = i
+			}
+			if it.Code == tenantCase.Code {
+				idxFuzzy = i
+			}
+		}
+		if idxExact < 0 || idxFuzzy < 0 {
+			t.Fatalf("missing exact/fuzzy hits: exact=%d fuzzy=%d codes=%v", idxExact, idxFuzzy, codes(items))
+		}
+		if idxExact >= idxFuzzy {
+			t.Fatalf("exact ILIKE should rank above fuzzy: exact=%d fuzzy=%d", idxExact, idxFuzzy)
+		}
+	})
+
+	t.Run("short_query_skips_fuzzy", func(t *testing.T) {
+		items := searchCases(t, mux, roTok.Secret, url.Values{"q": {"te"}})
+		if containsCode(items, quietCase.Code) {
+			t.Fatalf("q=te must not fuzzy-hit sunny landlord: %v", codes(items))
+		}
+	})
+
+	t.Run("fuzzy_cursor_stable", func(t *testing.T) {
+		for i := 0; i < 4; i++ {
+			_ = mustCreateCase(t, mux, rwTok.Secret, "FZ", map[string]any{
+				"title":  fmt.Sprintf("tenant cursor %d %s", i, uuid.NewString()[:6]),
+				"status": "active",
+			})
+		}
+		seen := map[string]bool{}
+		cursor := ""
+		for page := 0; page < 5; page++ {
+			q := url.Values{"q": {"tenat"}, "limit": {"2"}}
+			if cursor != "" {
+				q.Set("cursor", cursor)
+			}
+			pageRes := searchCasesPage(t, mux, roTok.Secret, q)
+			if len(pageRes.Items) == 0 {
+				break
+			}
+			for _, it := range pageRes.Items {
+				if seen[it.Code] {
+					t.Fatalf("cursor duplicated %s on page %d", it.Code, page)
+				}
+				seen[it.Code] = true
+			}
+			if pageRes.NextCursor == nil || *pageRes.NextCursor == "" {
+				break
+			}
+			cursor = *pageRes.NextCursor
+		}
+		if len(seen) < 3 {
+			t.Fatalf("expected multi-page fuzzy cursor walk, saw %d", len(seen))
+		}
+	})
+}
+
 type searchCase struct {
 	ID            string  `json:"id"`
 	Code          string  `json:"code"`
