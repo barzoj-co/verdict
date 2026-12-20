@@ -342,3 +342,150 @@ model TestCaseRevision {
   @doc("Optional change reason.")
   change_reason: string;
 }
+
+@doc("Tracker provider slug: lowercase letter then 1-31 lowercase letters, digits, or hyphens.")
+@pattern("^[a-z][a-z0-9-]{1,31}$")
+scalar IssueProviderSlug extends string;
+
+@doc("Verification outcome from an optional provider adapter.")
+union VerificationStatus {
+  verified: "verified",
+  unverified: "unverified",
+  notFound: "not_found",
+}
+
+@doc("Latest or historical result status for coverage, including not-run when absent.")
+union CoverageResultStatus {
+  passed: "passed",
+  failed: "failed",
+  blocked: "blocked",
+  skipped: "skipped",
+  retest: "retest",
+  notRun: "not-run",
+}
+
+@doc("External tracker link attached to a test case (REQ-ISS-001).")
+model IssueLink {
+  @doc("Link identifier.")
+  id: uuid;
+
+  @doc("Owning test case identifier.")
+  test_case_id: uuid;
+
+  @doc("Owning test case code (TC-<KEY>-<n>).")
+  test_case_code: string;
+
+  @doc("Tracker provider slug (jira, github, bitbucket, asana, linear, custom, ...).")
+  provider: IssueProviderSlug;
+
+  @doc("Issue key in the tracker's native format.")
+  issue_key: string;
+
+  @doc("Optional acceptance-criteria identifier (e.g. AC2).")
+  ac_id?: string;
+
+  @doc("Optional absolute http(s) URL for the issue.")
+  url?: string;
+
+  @doc("Adapter verification outcome; never blocks persistence.")
+  verification_status: VerificationStatus;
+
+  @doc("Creation timestamp.")
+  created_at: utcDateTime;
+
+  @doc("Creating actor.")
+  created_by: string;
+}
+
+@doc("Summary counts for issue coverage (REQ-ISS-003 / REQ-ISS-005).")
+model IssueCoverageSummary {
+  @doc("Total linked cases in the caller's visible scope.")
+  total_cases: int32;
+
+  @doc("Cases whose latest status is passed.")
+  passed: int32;
+
+  @doc("Cases whose latest status is failed.")
+  failed: int32;
+
+  @doc("Cases whose latest status is blocked.")
+  blocked: int32;
+
+  @doc("Cases whose latest status is skipped.")
+  skipped: int32;
+
+  @doc("Cases whose latest status is retest.")
+  retest: int32;
+
+  @doc("Cases with no matching result on the requested branch.")
+  not_run: int32;
+}
+
+@doc("One linked test case in an issue coverage response.")
+model IssueCoverageCase {
+  @doc("Test case identifier.")
+  test_case_id: uuid;
+
+  @doc("Test case code.")
+  test_case_code: string;
+
+  @doc("Owning project key.")
+  project_key: ProjectKey;
+
+  @doc("Provider of the matching link.")
+  provider: IssueProviderSlug;
+
+  @doc("Issue key of the matching link.")
+  issue_key: string;
+
+  @doc("Optional AC id on the matching link.")
+  ac_id?: string;
+
+  @doc("Latest status on the requested branch, or not-run.")
+  latest_status: CoverageResultStatus;
+
+  @doc("Up to last_n most recent statuses newest-first when last_n was requested (includes latest_status).")
+  last_n_statuses?: CoverageResultStatus[];
+}
+
+@doc("Cross-project coverage for an external issue.")
+model IssueCoverage {
+  @doc("Resolved provider slug.")
+  provider?: IssueProviderSlug;
+
+  @doc("Requested issue key.")
+  issue_key: string;
+
+  @doc("Optional AC filter applied.")
+  ac_id?: string;
+
+  @doc("Branch used for latest/last_n status (default main/master).")
+  branch?: string;
+
+  @doc("Linked cases in visible scope.")
+  cases: IssueCoverageCase[];
+
+  @doc("Aggregate counts for PR/CI summaries.")
+  summary: IssueCoverageSummary;
+}
+
+@doc("409 when a bare issue_key matches active links from more than one provider.")
+model AmbiguousIssueProvidersProblem {
+  @doc("URI reference identifying the problem type.")
+  type: string;
+
+  @doc("Short, human-readable summary of the problem type.")
+  title: string;
+
+  @doc("HTTP status code for this occurrence.")
+  status: int32;
+
+  @doc("Human-readable explanation specific to this occurrence.")
+  detail?: string;
+
+  @doc("URI reference identifying this specific occurrence.")
+  instance?: string;
+
+  @doc("Sorted distinct providers that have active links for the issue_key.")
+  candidate_providers: string[];
+}
