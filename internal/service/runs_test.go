@@ -129,6 +129,25 @@ func (f *runFakeStore) ListUnmappedResults(_ context.Context, _, _ uuid.UUID, _ 
 	return nil, "", nil
 }
 
+func (f *runFakeStore) GetTestCaseByRef(_ context.Context, _ uuid.UUID, _ string, _ bool) (*postgres.TestCase, error) {
+	if f.project == nil {
+		return nil, postgres.ErrNotFound
+	}
+	return &postgres.TestCase{ID: uuid.New(), ProjectID: f.project.ID, Code: "TC-TMS-1", Title: "t"}, nil
+}
+
+func (f *runFakeStore) ListCaseHistory(_ context.Context, _, _ uuid.UUID, _ postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error) {
+	return nil, nil
+}
+
+func (f *runFakeStore) ListFailingTests(_ context.Context, _, _ uuid.UUID, _ postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error) {
+	return nil, nil
+}
+
+func (f *runFakeStore) ListFlakyTests(_ context.Context, _, _ uuid.UUID, _ postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error) {
+	return nil, nil
+}
+
 func TestRunServiceScopesAndReporter(t *testing.T) {
 	ctx := context.Background()
 	projectID := uuid.New()

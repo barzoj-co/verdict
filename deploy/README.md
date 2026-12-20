@@ -43,7 +43,7 @@ If a value must contain `$`, escape each one as `$$`.
 
 Runtime `VERDICT_APP_DATABASE_URL` must authenticate as `verdict_app` for both `session_user` and `current_user` (non-superuser, no `BYPASSRLS`). `SET ROLE` overlays from a privileged login are rejected at startup.
 
-## Backups
+## Backups and restore (REQ-OPS-005)
 
 ```bash
 ./backup.sh
@@ -52,6 +52,21 @@ Runtime `VERDICT_APP_DATABASE_URL` must authenticate as `verdict_app` for both `
 `backup.sh` parses only `POSTGRES_DB`, `POSTGRES_USER`, `BACKUP_DIR`, and `RETENTION_DAYS` from `deploy/.env` when present (override path with `ENV_FILE`). The file is parsed as Compose `.env` (including `$$` → `$`); it is not `source`d or executed as a shell script. Explicit non-empty environment variables win over the file. Dumps land in `./backups/` as `verdict-*.sql.gz` (gitignored).
 
 Dumps preserve ownership and ACL (`GRANT`/`REVOKE`) so `verdict_app` / `verdict_migrator` privileges survive restore. `pg_dump` does **not** create roles: before restoring onto an empty cluster, create the login roles (or run first-boot init / `-bootstrap-roles`) so ownership statements can apply.
+
+### Restore steps
+
+1. Stop Verdict (and optionally Postgres clients) so the restore is quiescent.
+2. On an empty cluster, create roles and extensions first (`postgres-init.sh` or `verdict -bootstrap-roles` against a fresh database).
+3. Recreate the target database if needed, then restore:
+
+```bash
+gunzip -c ./backups/verdict-YYYYMMDDTHHMMSSZ.sql.gz \
+  | docker compose -f compose.prod.yml exec -T postgres \
+    psql -U "$POSTGRES_USER" "$POSTGRES_DB"
+```
+
+4. Start Verdict and run `./smoke.sh "https://${API_DOMAIN}"` (or hit `/healthz` + a scoped catalog/run read).
+5. Automated verification: E2E `e2e.ops.backup_restore` (`TC-TMS-66`) dumps with `pg_dump`, restores into a fresh database, and checks restored catalog/result rows.
 
 ## Compose notes
 

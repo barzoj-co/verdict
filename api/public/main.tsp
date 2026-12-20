@@ -1148,7 +1148,7 @@ op listTestRuns(
 @get
 @operationId("getTestRun")
 @summary("Get test run")
-@doc("Get a run with summary counts (expected/passed/failed/skipped/blocked/error/untested). Requires agent:ro, agent:rw, or admin.")
+@doc("Get a run with summary counts (expected/passed/failed/skipped/blocked/error/untested/not_run) and the list of expected cases with no current result (untested_cases / not-run). Counts sum to the frozen expected set size. Informational only — not a CI gate (REQ-VIS-001, REQ-VIS-005). Requires agent:ro, agent:rw, or admin.")
 op getTestRun(
   @path
   @doc("Run UUID.")
@@ -1406,6 +1406,121 @@ op listUnmappedResults(
 ): {
   @statusCode statusCode: 200;
   @body body: CursorPage<UnmappedResult>;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+// ---------------------------------------------------------------------------
+// Visibility, history, failing & flaky analytics (REQ-VIS-001..005)
+// ---------------------------------------------------------------------------
+
+@route("/v1/test-cases/{caseRef}/history")
+@get
+@operationId("listTestCaseHistory")
+@summary("Per-case result history across runs")
+@doc("List current results for a test case across runs, newest first (REQ-VIS-002). Manual and CI results share the same shape (TC-TMS-33). Optional branch filter and limit (default 20, max 100). Informational only — not a CI gate (REQ-VIS-005). Requires agent:ro, agent:rw, or admin.")
+op listTestCaseHistory(
+  @path
+  @doc("Test case UUID or code (TC-<KEY>-<n>).")
+  caseRef: string,
+
+  @query
+  @doc("Optional git branch filter (exact match on run.git_branch).")
+  branch?: string,
+
+  @query
+  @doc("Maximum history entries to return (default 20, max 100).")
+  @minValue(1)
+  @maxValue(100)
+  limit?: int32,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: CaseHistoryEntry[];
+  };
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}/failing-tests")
+@get
+@operationId("listFailingTests")
+@summary("Cases whose latest result is failed or error")
+@doc("List project cases whose latest current result (optionally on a branch) is failed or error (REQ-VIS-003). A case that failed then passed is omitted; one that passed then failed is included. Informational only — not a CI gate (REQ-VIS-005). Requires agent:ro, agent:rw, or admin.")
+op listFailingTests(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @query
+  @doc("Optional git branch filter. When omitted, latest is taken across all branches.")
+  branch?: string,
+
+  @query
+  @doc("Maximum items to return (default 50, max 200).")
+  @minValue(1)
+  @maxValue(200)
+  limit?: int32,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: FailingTestCase[];
+  };
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}/flaky-tests")
+@get
+@operationId("listFlakyTests")
+@summary("Cases with both passed and failed/error in a recent window")
+@doc("Flag project cases that have both passed and (failed or error) among their last N current results (default window 10) (REQ-VIS-004). Cases with only skipped/blocked flips are not flaky. Strictly tenant- and project-scoped. Optional branch filter. Informational only — not a CI gate (REQ-VIS-005). Requires agent:ro, agent:rw, or admin.")
+op listFlakyTests(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @query
+  @doc("Number of most recent current results per case to consider (default 10, max 50).")
+  @minValue(2)
+  @maxValue(50)
+  window?: int32,
+
+  @query
+  @doc("Optional git branch filter (exact match on run.git_branch).")
+  branch?: string,
+
+  @query
+  @doc("Maximum items to return (default 50, max 200).")
+  @minValue(1)
+  @maxValue(200)
+  limit?: int32,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: FlakyTestCase[];
+  };
 } | {
   @statusCode statusCode: 401;
   @body body: ProblemDetails;

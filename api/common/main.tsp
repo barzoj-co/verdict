@@ -518,7 +518,16 @@ model TestRunScopeFilter {
   status?: TestCaseStatus;
 }
 
-@doc("Summary counts for a run's frozen snapshot vs current results (REQ-RUN-007).")
+@doc("An expected case in a run that has no current result yet (not-run / untested).")
+model UntestedCase {
+  @doc("Case identifier from the frozen snapshot.")
+  case_id: uuid;
+
+  @doc("Case code snapshotted at run creation.")
+  case_code: string;
+}
+
+@doc("Summary counts for a run's frozen snapshot vs current results (REQ-RUN-007, REQ-VIS-001).")
 model TestRunSummary {
   @doc("Number of cases frozen into the run snapshot at creation.")
   expected: int32;
@@ -538,11 +547,89 @@ model TestRunSummary {
   @doc("Current results with status error.")
   error: int32;
 
-  @doc("Expected cases with no current result yet.")
+  @doc("Expected cases with no current result yet (not-run count). Equals untested_cases.length when that list is present.")
   untested: int32;
+
+  @doc("Alias of untested for callers that prefer not_run naming (REQ-VIS-001).")
+  not_run: int32;
 
   @doc("Current unmapped CI report entries (unknown automation_key) for this run.")
   unmapped_count: int32;
+
+  @doc("Expected cases with no current result (not-run list). Populated on getTestRun; may be empty on listTestRuns pages.")
+  untested_cases: UntestedCase[];
+}
+
+@doc("One historical result for a test case across runs (REQ-VIS-002). Manual and CI share this shape.")
+model CaseHistoryEntry {
+  @doc("Run that recorded this result.")
+  run_id: uuid;
+
+  @doc("Run source (manual or ci).")
+  source: TestRunSource;
+
+  @doc("Optional git branch on the run.")
+  branch?: string;
+
+  @doc("Optional commit SHA on the run.")
+  commit_sha?: string;
+
+  @doc("Result status.")
+  status: TestResultStatus;
+
+  @doc("Reporter derived from the token that submitted the result.")
+  reporter: TestResultReporter;
+
+  @doc("When this result revision was recorded.")
+  recorded_at: utcDateTime;
+}
+
+@doc("A project case whose latest result on the requested branch is failed or error (REQ-VIS-003). Informational only — not a CI gate.")
+model FailingTestCase {
+  @doc("Test case identifier.")
+  case_id: uuid;
+
+  @doc("Test case code.")
+  case_code: string;
+
+  @doc("Test case title.")
+  title: string;
+
+  @doc("Latest status (failed or error).")
+  latest_status: TestResultStatus;
+
+  @doc("Run that holds the latest current result.")
+  run_id: uuid;
+
+  @doc("Optional git branch on that run.")
+  branch?: string;
+
+  @doc("When the latest result was recorded.")
+  recorded_at: utcDateTime;
+}
+
+@doc("A project case with both passed and failed/error among its last N current results (REQ-VIS-004). Informational only — not a CI gate.")
+model FlakyTestCase {
+  @doc("Test case identifier.")
+  case_id: uuid;
+
+  @doc("Test case code.")
+  case_code: string;
+
+  @doc("Test case title.")
+  title: string;
+
+  @doc("Window size (number of most recent current results considered).")
+  window: int32;
+
+  @doc("Count of passed statuses in the window.")
+  passed_count: int32;
+
+  @doc("Count of failed + error statuses in the window.")
+  failed_count: int32;
+
+  @doc("Statuses in the window, newest first.")
+  statuses: TestResultStatus[];
 }
 
 @doc("Unified test run with frozen expected-case snapshot (REQ-RUN-001..007).")

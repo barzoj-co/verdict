@@ -99,6 +99,18 @@ func (f *runHandlerStore) CreateTestRunAndIngestReport(_ context.Context, _ uuid
 func (f *runHandlerStore) ListUnmappedResults(context.Context, uuid.UUID, uuid.UUID, postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error) {
 	return nil, "", nil
 }
+func (f *runHandlerStore) GetTestCaseByRef(_ context.Context, _ uuid.UUID, ref string, _ bool) (*postgres.TestCase, error) {
+	return &postgres.TestCase{ID: uuid.New(), ProjectID: f.run.ProjectID, Code: ref, Title: "t"}, nil
+}
+func (f *runHandlerStore) ListCaseHistory(context.Context, uuid.UUID, uuid.UUID, postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error) {
+	return nil, nil
+}
+func (f *runHandlerStore) ListFailingTests(context.Context, uuid.UUID, uuid.UUID, postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error) {
+	return nil, nil
+}
+func (f *runHandlerStore) ListFlakyTests(context.Context, uuid.UUID, uuid.UUID, postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error) {
+	return nil, nil
+}
 
 func TestRunHandlersErrorMapping(t *testing.T) {
 	t.Parallel()

@@ -29,7 +29,9 @@ func mapTestRun(r postgres.TestRun) publicapi.VerdictCommonTestRun {
 			Blocked:       r.Summary.Blocked,
 			Error:         r.Summary.Error,
 			Untested:      r.Summary.Untested,
+			NotRun:        notRunCount(r.Summary),
 			UnmappedCount: r.Summary.UnmappedCount,
+			UntestedCases: mapUntestedCases(r.Summary.UntestedCases),
 		},
 	}
 	if r.SuiteID != nil {
@@ -200,5 +202,63 @@ func mapRevision(r postgres.TestCaseRevision) publicapi.VerdictCommonTestCaseRev
 		ChangedAt:    r.ChangedAt,
 		ChangedBy:    r.ChangedBy,
 		ChangeReason: r.ChangeReason,
+	}
+}
+
+func notRunCount(s postgres.TestRunSummary) int32 {
+	if s.NotRun != 0 {
+		return s.NotRun
+	}
+	return s.Untested
+}
+
+func mapUntestedCases(items []postgres.UntestedCase) []publicapi.VerdictCommonUntestedCase {
+	out := make([]publicapi.VerdictCommonUntestedCase, 0, len(items))
+	for _, u := range items {
+		out = append(out, publicapi.VerdictCommonUntestedCase{
+			CaseId:   u.CaseID,
+			CaseCode: u.CaseCode,
+		})
+	}
+	return out
+}
+
+func mapCaseHistoryEntry(e postgres.CaseHistoryEntry) publicapi.VerdictCommonCaseHistoryEntry {
+	return publicapi.VerdictCommonCaseHistoryEntry{
+		RunId:      e.RunID,
+		Source:     publicapi.VerdictCommonTestRunSource(e.Source),
+		Branch:     e.Branch,
+		CommitSha:  e.CommitSHA,
+		Status:     publicapi.VerdictCommonTestResultStatus(e.Status),
+		Reporter:   publicapi.VerdictCommonTestResultReporter(e.Reporter),
+		RecordedAt: e.RecordedAt,
+	}
+}
+
+func mapFailingTestCase(e postgres.FailingTestCase) publicapi.VerdictCommonFailingTestCase {
+	return publicapi.VerdictCommonFailingTestCase{
+		CaseId:       e.CaseID,
+		CaseCode:     e.CaseCode,
+		Title:        e.Title,
+		LatestStatus: publicapi.VerdictCommonTestResultStatus(e.LatestStatus),
+		RunId:        e.RunID,
+		Branch:       e.Branch,
+		RecordedAt:   e.RecordedAt,
+	}
+}
+
+func mapFlakyTestCase(e postgres.FlakyTestCase) publicapi.VerdictCommonFlakyTestCase {
+	statuses := make([]publicapi.VerdictCommonTestResultStatus, 0, len(e.Statuses))
+	for _, st := range e.Statuses {
+		statuses = append(statuses, publicapi.VerdictCommonTestResultStatus(st))
+	}
+	return publicapi.VerdictCommonFlakyTestCase{
+		CaseId:      e.CaseID,
+		CaseCode:    e.CaseCode,
+		Title:       e.Title,
+		Window:      e.Window,
+		PassedCount: e.PassedCount,
+		FailedCount: e.FailedCount,
+		Statuses:    statuses,
 	}
 }

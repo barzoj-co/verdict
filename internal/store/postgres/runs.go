@@ -44,7 +44,9 @@ type TestRunSummary struct {
 	Blocked       int32
 	Error         int32
 	Untested      int32
+	NotRun        int32 // alias of Untested (REQ-VIS-001)
 	UnmappedCount int32
+	UntestedCases []UntestedCase
 }
 
 // TestResult is an append-only result revision for a run case.
@@ -221,7 +223,7 @@ func createTestRunTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in Crea
 	}
 
 	var out TestRun
-	if err := loadTestRun(ctx, tx, tenantID, runID, &out); err != nil {
+	if err := loadTestRun(ctx, tx, tenantID, runID, &out, true); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -346,11 +348,11 @@ func scanScopedCases(rows pgx.Rows) ([]scopedCase, error) {
 	return out, rows.Err()
 }
 
-// GetTestRun loads a run with summary counts.
+// GetTestRun loads a run with summary counts and the not-run (untested) case list.
 func (s *Store) GetTestRun(ctx context.Context, tenantID, runID uuid.UUID) (*TestRun, error) {
 	var out TestRun
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		return loadTestRun(ctx, tx, tenantID, runID, &out)
+		return loadTestRun(ctx, tx, tenantID, runID, &out, true)
 	})
 	if errors.Is(err, ErrNotFound) {
 		return nil, ErrNotFound
@@ -417,7 +419,8 @@ func (s *Store) ListTestRuns(ctx context.Context, tenantID, projectID uuid.UUID,
 		}
 		for _, id := range ids {
 			var run TestRun
-			if err := loadTestRun(ctx, tx, tenantID, id, &run); err != nil {
+			// List pages omit the untested_cases list (empty) to keep pagination cheap.
+			if err := loadTestRun(ctx, tx, tenantID, id, &run, false); err != nil {
 				return err
 			}
 			out = append(out, run)
@@ -464,7 +467,7 @@ func (s *Store) FinishTestRun(ctx context.Context, tenantID, runID uuid.UUID, ac
 			return err
 		}
 		// loadTestRun requires a live (non-deleted) project; missing/deleted → ErrNotFound.
-		if err := loadTestRun(ctx, tx, tenantID, runID, &out); err != nil {
+		if err := loadTestRun(ctx, tx, tenantID, runID, &out, true); err != nil {
 			return err
 		}
 		if out.Status != "finished" {
@@ -722,7 +725,7 @@ func (s *Store) ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, 
 	return out, next, nil
 }
 
-func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out *TestRun) error {
+func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out *TestRun, includeUntestedCases bool) error {
 	var filter []byte
 	var suiteID *uuid.UUID
 	err := tx.QueryRow(ctx, `
@@ -795,6 +798,17 @@ func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out 
 	out.Summary.Untested = expected - tested
 	if out.Summary.Untested < 0 {
 		out.Summary.Untested = 0
+	}
+	out.Summary.NotRun = out.Summary.Untested
+	out.Summary.UntestedCases = []UntestedCase{}
+	if includeUntestedCases {
+		cases, err := loadUntestedCases(ctx, tx, runID)
+		if err != nil {
+			return err
+		}
+		out.Summary.UntestedCases = cases
+		out.Summary.Untested = int32(len(cases))
+		out.Summary.NotRun = out.Summary.Untested
 	}
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*)::int FROM unmapped_results WHERE run_id = $1 AND is_current`, runID,
