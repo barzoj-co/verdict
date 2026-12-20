@@ -13,6 +13,8 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `api/common`, `api/public`, `api/operator` | TypeSpec contracts (source of truth for HTTP) |
 | `gen/openapi`, `gen/go/*` | Generated OpenAPI 3.0 and Go stubs (`make generate`; gitignored) |
 | `cmd/verdict` | Process entrypoint |
+| `cmd/junitconv` | Converts `go test -json` → JUnit XML for CI ingest (`key_rule=name`) |
+| `internal/junitconv` | JUnit conversion + TC-TMS → `automation_key` mapping |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
 | `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search + runs + ingest) |
@@ -259,3 +261,11 @@ Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant 
 ## CI baseline
 
 GitHub Actions workflows pin third-party actions to full 40-character commit SHAs, declare least-privilege `permissions`, and run generate-drift checks, `go vet`, race tests with coverage gate (≥ 70%), golangci-lint, govulncheck, gosec, CodeQL (`go` + `actions`), dependency review, Postgres 16 E2E, `scripts/no-leak.sh`, and GHCR image publish on release triggers.
+
+### Dogfooding E2E JUnit ingest
+
+The `postgres e2e` job:
+
+1. Runs `go test -json -race -count=1 -tags=e2e ./test/e2e/...`, preserves the test exit code, and converts the NDJSON stream with in-repo `cmd/junitconv` into `e2e-junit.xml` (uploaded as a workflow artifact).
+2. Maps leaf tests to Verdict `automation_key` values for ingest `key_rule=name`: optional `verdict:automation_key=` log marker, else leaf name when it is already `e2e.*`, else embedded `TC-TMS-*` catalog map, else fallback `<shortpkg>.<TestName>` with `/` → `.`.
+3. When `secrets.VERDICT_API_URL` and `secrets.VERDICT_CI_TOKEN` are set, posts to `POST /v1/projects/{projectKey}/ingests?non_fatal=true` with `format=junit`, `key_rule=name`, `source` implied by the one-shot CI endpoint, plus `branch` / `commit_sha` / `pipeline_url` / `finish=true`. Project key comes from `vars.VERDICT_PROJECT_KEY` (default `TMS`). The step uses `continue-on-error: true` and never prints tokens or the API base URL; forks without secrets skip cleanly. `ci:ingest` tokens cannot call `GET /v1/projects` (catalog read requires `agent:ro`+); the project-key path avoids that.

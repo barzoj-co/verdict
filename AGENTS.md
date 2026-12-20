@@ -12,6 +12,7 @@
 | `make generate` | Compile TypeSpec → OpenAPI 3.0 → `oapi-codegen` into `gen/` |
 | `make test` | Unit/arch/contract tests (runs `generate` first) |
 | `make test-e2e` | Real Postgres + live HTTP E2E |
+| `go run ./cmd/junitconv` | Convert `go test -json` → JUnit XML for CI ingest |
 | `make lint` | golangci-lint |
 | `make check` | generate + vet + test + lint |
 | `go test ./internal/archtest/...` | DB driver import boundary (`archtest`) |

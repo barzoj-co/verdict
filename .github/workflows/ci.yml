@@ -117,6 +117,10 @@ jobs:
       VERDICT_E2E_APP_DATABASE_URL: postgres://verdict_app:verdict_app_dev@localhost:5432/verdict?sslmode=disable
       VERDICT_APP_PASSWORD: verdict_app_dev
       VERDICT_MIGRATOR_PASSWORD: verdict_migrator_dev
+      # Dogfooding ingest (empty on forks / when secrets unset → step skipped).
+      VERDICT_API_URL: ${{ secrets.VERDICT_API_URL }}
+      VERDICT_CI_TOKEN: ${{ secrets.VERDICT_CI_TOKEN }}
+      VERDICT_PROJECT_KEY: ${{ vars.VERDICT_PROJECT_KEY || 'TMS' }}
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -132,8 +136,34 @@ jobs:
           cache-dependency-path: api/package-lock.json
       - name: Generate
         run: make generate
-      - name: E2E tests
-        run: make test-e2e
+      - name: E2E tests (JSON + JUnit)
+        id: e2e
+        run: |
+          set +e
+          go test -json -race -count=1 -tags=e2e ./test/e2e/... > e2e-gotest.jsonl
+          ec=$?
+          set -e
+          go run ./cmd/junitconv -in e2e-gotest.jsonl -out e2e-junit.xml
+          exit "$ec"
+      - name: Upload E2E JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-junit
+          path: e2e-junit.xml
+          if-no-files-found: ignore
+      - name: Ingest E2E JUnit into Verdict (non-fatal)
+        if: always() && env.VERDICT_API_URL != '' && env.VERDICT_CI_TOKEN != ''
+        continue-on-error: true
+        env:
+          VERDICT_API_URL: ${{ secrets.VERDICT_API_URL }}
+          VERDICT_CI_TOKEN: ${{ secrets.VERDICT_CI_TOKEN }}
+          VERDICT_PROJECT_KEY: ${{ vars.VERDICT_PROJECT_KEY || 'TMS' }}
+          VERDICT_BRANCH: ${{ github.head_ref || github.ref_name }}
+          VERDICT_COMMIT_SHA: ${{ github.sha }}
+          VERDICT_PIPELINE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERDICT_RUN_NAME: ci-e2e-${{ github.run_id }}
+        run: bash scripts/ci-ingest-junit.sh e2e-junit.xml
 
   lint:
     name: golangci-lint

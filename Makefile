@@ -3,7 +3,7 @@
 GO ?= go
 export PATH := /usr/local/go/bin:$(HOME)/go/bin:$(PATH)
 
-.PHONY: generate build test test-e2e lint check vet coverage clean
+.PHONY: generate build test test-e2e lint check vet coverage clean junitconv
 
 generate:
 	@mkdir -p gen/openapi gen/go/publicapi gen/go/operatorapi
@@ -13,6 +13,10 @@ generate:
 
 build: generate
 	$(GO) build -o bin/verdict ./cmd/verdict
+	$(GO) build -o bin/junitconv ./cmd/junitconv
+
+junitconv:
+	$(GO) build -o bin/junitconv ./cmd/junitconv
 
 vet: generate
 	$(GO) vet ./...
@@ -33,4 +37,4 @@ lint: generate
 check: generate vet test lint
 
 clean:
-	rm -rf gen bin coverage.out coverage.html junit.xml
+	rm -rf gen bin coverage.out coverage.html junit.xml e2e-junit.xml e2e-gotest.jsonl
