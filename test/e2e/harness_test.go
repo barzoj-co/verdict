@@ -180,6 +180,7 @@ func TestAppendOnlyStorageLevel(t *testing.T) {
 }
 
 func TestLiveHTTPHealthAndReadyz(t *testing.T) {
+	declareAutomationKey(t, "e2e.ops.health_endpoints")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	store, err := postgres.Open(ctx, cfg)

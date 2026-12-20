@@ -26,6 +26,7 @@ const e2eOperatorKey = "e2e-operator-key-not-vrd"
 
 func TestOperatorTenantProvisioningAndAuthSeparation(t *testing.T) {
 	// TC-TMS-8 / REQ-AUTH-001
+	declareAutomationKey(t, "e2e.auth.operator_provision_tenant")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	store, err := postgres.Open(ctx, cfg)
@@ -94,6 +95,14 @@ func TestOperatorTenantProvisioningAndAuthSeparation(t *testing.T) {
 
 func TestScopedTokensRevokeAuditIsolation(t *testing.T) {
 	// TC-TMS-9..16, TC-TMS-67 / REQ-AUTH-002..005
+	declareAutomationKey(t, "e2e.auth.token_lifecycle_hash_only")
+	declareAutomationKey(t, "e2e.auth.project_restricted_token")
+	declareAutomationKey(t, "e2e.auth.scope_agent_ro_write_denied")
+	declareAutomationKey(t, "e2e.auth.scope_agent_rw_no_admin")
+	declareAutomationKey(t, "e2e.auth.scope_ci_ingest_limited")
+	declareAutomationKey(t, "e2e.auth.invalid_tokens_rejected")
+	declareAutomationKey(t, "e2e.auth.audit_log_records_writes")
+	declareAutomationKey(t, "e2e.storage.no_physical_delete_tombstones")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	store, err := postgres.Open(ctx, cfg)
@@ -347,6 +356,7 @@ func TestSingleModeIssuesAdminTokenAndOperatorCanAttach(t *testing.T) {
 
 func TestPublicOpenAPIOmitsAdmin(t *testing.T) {
 	// REQ-AUTH-001 acceptance #3 (also covered by internal/apigen).
+	declareAutomationKey(t, "e2e.auth.no_oidc_in_v1_contract")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	store, err := postgres.Open(ctx, cfg)

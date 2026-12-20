@@ -37,7 +37,7 @@ var (
 		"test_cases",
 		"issue_links",
 		"test_runs",
-		"test_results",    // UPDATE only for is_current/superseded_by flips (T-06)
+		"test_results",     // UPDATE only for is_current/superseded_by flips (T-06)
 		"unmapped_results", // UPDATE only for is_current/superseded_by flips (T-07)
 		"tenants",
 	}
@@ -50,7 +50,8 @@ var (
 )
 
 func TestUnsetTenantContextBlocksDomainAccess(t *testing.T) {
-	// REQ-TEN-004: unset app.tenant_id -> 0 rows on SELECT and error on INSERT.
+	// REQ-TEN-004 / TC-TMS-6: unset app.tenant_id -> 0 rows on SELECT and error on INSERT.
+	declareAutomationKey(t, "e2e.tenant.store_enforced_isolation")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -95,7 +96,8 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 
 	fixture := seedTwinCatalog(t, admin)
 
-	t.Run("cross_tenant_read_denied", func(t *testing.T) {
+	t.Run("TC-TMS-3_isolation_cross_tenant_read_denied", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.isolation_cross_tenant_read_denied")
 		err := store.WithTenant(ctx, fixture.tenantA, func(ctx context.Context, tx pgx.Tx) error {
 			var n int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM projects WHERE id = $1`, fixture.projectB).Scan(&n); err != nil {
@@ -123,7 +125,8 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 		}
 	})
 
-	t.Run("cross_tenant_write_denied", func(t *testing.T) {
+	t.Run("TC-TMS-5_isolation_cross_tenant_write_denied", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.isolation_cross_tenant_write_denied")
 		tx, err := store.Pool().Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -162,7 +165,8 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 }
 
 func TestIdenticalKeysAcrossTenantsAreIsolated(t *testing.T) {
-	// REQ-TEN-005: two tenants both own TMS / TS-TMS-1 / TC-TMS-1 / same automation_key / same issue link.
+	// REQ-TEN-005 / TC-TMS-4: two tenants both own TMS / TS-TMS-1 / TC-TMS-1 / same automation_key / same issue link.
+	declareAutomationKey(t, "e2e.tenant.isolation_search_and_coverage_same_identifiers")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -232,7 +236,8 @@ func TestIdenticalKeysAcrossTenantsAreIsolated(t *testing.T) {
 }
 
 func TestVerdictAppDeleteRejectedOnEveryTable(t *testing.T) {
-	// REQ-STOR-001, REQ-STOR-003
+	// REQ-STOR-001, REQ-STOR-003 / TC-TMS-69
+	declareAutomationKey(t, "e2e.storage.app_role_cannot_delete_or_update_audit")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -280,7 +285,8 @@ func TestVerdictAppDeleteRejectedOnEveryTable(t *testing.T) {
 }
 
 func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
-	// REQ-STOR-002, REQ-STOR-003
+	// REQ-STOR-002, REQ-STOR-003 / TC-TMS-68
+	declareAutomationKey(t, "e2e.storage.audit_and_revisions_append_only")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -383,11 +389,12 @@ func TestVerdictAppCannotGrantPrivileges(t *testing.T) {
 }
 
 func TestSingleAndMultiTenantModes(t *testing.T) {
-	// REQ-TEN-005
+	// REQ-TEN-005 / TC-TMS-7
 	cfg := testConfig(t)
 	ctx := context.Background()
 
-	t.Run("multi_mode", func(t *testing.T) {
+	t.Run("TC-TMS-7_deploy_single_and_multi_mode", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.deploy_single_and_multi_mode")
 		multi := cfg
 		multi.Mode = postgres.ModeMulti
 		store, err := postgres.Open(ctx, multi)
@@ -398,33 +405,31 @@ func TestSingleAndMultiTenantModes(t *testing.T) {
 		if store.DefaultTenant != uuid.Nil {
 			t.Fatalf("multi mode must not set DefaultTenant, got %s", store.DefaultTenant)
 		}
-	})
 
-	t.Run("single_mode", func(t *testing.T) {
 		slug := "default-" + uuid.NewString()[:8]
 		single := cfg
 		single.Mode = postgres.ModeSingle
 		single.DefaultTenantSlug = slug
-		store, err := postgres.Open(ctx, single)
+		storeSingle, err := postgres.Open(ctx, single)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer store.Close()
+		defer storeSingle.Close()
 
 		want := postgres.DefaultTenantID(slug)
-		if store.DefaultTenant != want {
-			t.Fatalf("DefaultTenant: got %s want %s", store.DefaultTenant, want)
+		if storeSingle.DefaultTenant != want {
+			t.Fatalf("DefaultTenant: got %s want %s", storeSingle.DefaultTenant, want)
 		}
 
-		err = store.WithTenant(ctx, store.DefaultTenant, func(ctx context.Context, tx pgx.Tx) error {
+		err = storeSingle.WithTenant(ctx, storeSingle.DefaultTenant, func(ctx context.Context, tx pgx.Tx) error {
 			var got string
-			if err := tx.QueryRow(ctx, `SELECT slug FROM tenants WHERE id = $1`, store.DefaultTenant).Scan(&got); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT slug FROM tenants WHERE id = $1`, storeSingle.DefaultTenant).Scan(&got); err != nil {
 				return err
 			}
 			if got != slug {
 				t.Fatalf("slug: got %q want %q", got, slug)
 			}
-			_, err := tx.Exec(ctx, `UPDATE tenants SET name = 'kept-name', status = 'suspended' WHERE id = $1`, store.DefaultTenant)
+			_, err := tx.Exec(ctx, `UPDATE tenants SET name = 'kept-name', status = 'suspended' WHERE id = $1`, storeSingle.DefaultTenant)
 			return err
 		})
 		if err != nil {

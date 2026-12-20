@@ -105,6 +105,7 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 	caseCountBefore := len(casePage.Items)
 
 	t.Run("TC-TMS-37_junit_variants_mapping", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.ingest.junit_variants_mapping")
 		xml := `<?xml version="1.0"?>
 <testsuites>
   <testsuite name="suite">
@@ -131,8 +132,8 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 			t.Fatalf("get run: %d %s", got.Code, got.Body.String())
 		}
 		var run struct {
-			Source string `json:"source"`
-			Status string `json:"status"`
+			Source  string `json:"source"`
+			Status  string `json:"status"`
 			Summary struct {
 				Passed        int `json:"passed"`
 				Failed        int `json:"failed"`
@@ -163,6 +164,7 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-38_robot_output_xml", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.ingest.robot_output_xml")
 		xml := `<?xml version="1.0"?>
 <robot>
   <suite name="Root">
@@ -201,6 +203,7 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-39_unmapped_never_creates_cases", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.ingest.unmapped_never_creates_cases")
 		xml := `<testsuites><testsuite><testcase classname="ghost" name="case"><failure message="x"/></testcase></testsuite></testsuites>`
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests", ciTok.Secret, map[string]any{
 			"format": "junit", "xml": xml, "name": "unmapped-only",
@@ -241,6 +244,7 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-40_duplicate_automation_key_worst_wins", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.ingest.duplicate_automation_key_worst_wins")
 		xml := `<testsuites><testsuite>
 			<testcase classname="dup" name="key" time="0.1"/>
 			<testcase classname="dup" name="key"><failure message="f"/></testcase>
@@ -283,6 +287,7 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-41_reingest_idempotent", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.ingest.reingest_idempotent")
 		xml := `<testsuites><testsuite>
 			<testcase classname="pkg.Class" name="ok" time="0.2"/>
 			<testcase classname="ghost" name="again"><failure message="x"/></testcase>
@@ -321,6 +326,7 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-42_malformed_report_non_fatal", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.ingest.malformed_report_non_fatal")
 		bad := mustJSON(t, mux, http.MethodPost, "/v1/projects/NOPE/ingests", ciTok.Secret, map[string]any{
 			"format": "junit", "xml": `<testsuites><testsuite><testcase name="x"/></testsuite></testsuites>`,
 		})
@@ -372,6 +378,7 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-43_oversize_and_xxe_rejected", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.ingest.oversize_and_xxe_rejected")
 		tiny := ingestMux(t, 64)
 		adminTiny := provisionTenant(t, tiny, "ing-tiny-"+uuid.NewString()[:8])
 		ciTiny := createToken(t, tiny, adminTiny.Secret, map[string]any{
