@@ -807,7 +807,8 @@ func loadTestRun(ctx context.Context, tx pgx.Tx, tenantID, runID uuid.UUID, out 
 			return err
 		}
 		out.Summary.UntestedCases = cases
-		out.Summary.Untested = int32(len(cases))
+		// Prefer the listed not-run count so getTestRun stays consistent with the list.
+		out.Summary.Untested = int32(len(cases)) // #nosec G115 -- snapshot sizes stay within int32
 		out.Summary.NotRun = out.Summary.Untested
 	}
 	if err := tx.QueryRow(ctx, `

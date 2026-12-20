@@ -169,6 +169,11 @@ func TestOpsBackupRestore(t *testing.T) {
 	if out, err := dump.CombinedOutput(); err != nil {
 		t.Fatalf("pg_dump: %v\n%s", err, out)
 	}
+	// Newer client pg_dump (PG 17+) may emit SET transaction_timeout, which
+	// PostgreSQL 16 does not recognize. Strip unknown GUCs so restore into PG 16 works.
+	if err := stripUnknownDumpGUCs(dumpPath); err != nil {
+		t.Fatalf("sanitize dump: %v", err)
+	}
 
 	create := exec.Command("psql", cfg.AdminDSN, "-v", "ON_ERROR_STOP=1", "-c",
 		fmt.Sprintf("CREATE DATABASE %s", restoreDB))
@@ -310,6 +315,23 @@ func percentile(samples []time.Duration, p int) time.Duration {
 		idx = len(sorted) - 1
 	}
 	return sorted[idx]
+}
+
+func stripUnknownDumpGUCs(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "SET transaction_timeout") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o600)
 }
 
 func dumpEnv(u *url.URL) []string {

@@ -227,7 +227,7 @@ func (s *Store) ListFlakyTests(ctx context.Context, tenantID, projectID uuid.UUI
 			if err := rows.Scan(&e.CaseID, &e.CaseCode, &e.Title, &statuses, &e.PassedCount, &e.FailedCount); err != nil {
 				return err
 			}
-			e.Window = int32(p.Window)
+			e.Window = int32(p.Window) // #nosec G115 -- window is clamped to 2..50
 			e.Statuses = statuses
 			if e.Statuses == nil {
 				e.Statuses = []string{}
