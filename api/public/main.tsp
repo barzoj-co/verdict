@@ -167,3 +167,623 @@ op listAuditLog(
   @statusCode statusCode: 403;
   @body body: ProblemDetails;
 };
+
+// ---------------------------------------------------------------------------
+// Projects (REQ-CAT-001)
+// ---------------------------------------------------------------------------
+
+@doc("Request body for creating a project.")
+model CreateProjectRequest {
+  @doc("Unique project key within the tenant.")
+  key: ProjectKey;
+
+  @doc("Display name.")
+  @minLength(1)
+  name: string;
+
+  @doc("Optional description.")
+  description?: string;
+}
+
+@doc("Request body for updating a project.")
+model UpdateProjectRequest {
+  @doc("Display name.")
+  @minLength(1)
+  name?: string;
+
+  @doc("Description.")
+  description?: string;
+}
+
+@route("/v1/projects")
+@post
+@operationId("createProject")
+@summary("Create project")
+@doc("Create a project. Requires admin scope with no project_ids restriction (project-scoped tokens return 403). Duplicate key in the same tenant returns 409.")
+op createProject(@body body: CreateProjectRequest): {
+  @statusCode statusCode: 201;
+  @body body: Project;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 409;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects")
+@get
+@operationId("listProjects")
+@summary("List projects")
+@doc("List projects visible to the caller. Project-restricted tokens only see allowed projects. Requires agent:ro, agent:rw, or admin.")
+op listProjects(
+  @query
+  @doc("When true (admin only), include soft-deleted projects.")
+  include_deleted?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: Project[];
+  };
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}")
+@get
+@operationId("getProject")
+@summary("Get project")
+@doc("Get a project by key. Project-restricted tokens receive 404 outside their project_ids. Requires agent:ro, agent:rw, or admin.")
+op getProject(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @query
+  @doc("When true (admin only), include soft-deleted projects.")
+  include_deleted?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: Project;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}")
+@patch
+@operationId("updateProject")
+@summary("Update project")
+@doc("Update project name/description. Requires admin scope.")
+op updateProject(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @body body: UpdateProjectRequest,
+): {
+  @statusCode statusCode: 200;
+  @body body: Project;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}")
+@delete
+@operationId("deleteProject")
+@summary("Soft-delete project")
+@doc("Soft-delete a project (deleted_at/deleted_by). Requires admin scope.")
+op deleteProject(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+): {
+  @statusCode statusCode: 204;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+// ---------------------------------------------------------------------------
+// Test suites (REQ-CAT-002)
+// ---------------------------------------------------------------------------
+
+@doc("Request body for creating a nestable test suite.")
+model CreateSuiteRequest {
+  @doc("Display name.")
+  @minLength(1)
+  name: string;
+
+  @doc("Optional description.")
+  description?: string;
+
+  @doc("Optional parent suite UUID or TS-<KEY>-<n> code.")
+  parent_ref?: string;
+}
+
+@doc("Request body for updating a suite (code is immutable).")
+model UpdateSuiteRequest {
+  @doc("Display name.")
+  @minLength(1)
+  name?: string;
+
+  @doc("Description.")
+  description?: string;
+
+  @doc("Reparent: suite UUID or TS-<KEY>-<n> code; empty string clears parent to root.")
+  parent_ref?: string;
+}
+
+@doc("Suite detail optionally including descendant suites and cases.")
+model SuiteDetail {
+  @doc("The suite.")
+  suite: TestSuite;
+
+  @doc("Descendant suites when include_descendants=true.")
+  descendants?: TestSuite[];
+
+  @doc("Cases in the suite subtree when include_descendants=true.")
+  cases?: TestCase[];
+}
+
+@route("/v1/projects/{projectKey}/suites")
+@post
+@operationId("createSuite")
+@summary("Create test suite")
+@doc("Create a nestable suite with server-assigned TS-<KEY>-<n> code. Requires agent:rw or admin.")
+op createSuite(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @body body: CreateSuiteRequest,
+): {
+  @statusCode statusCode: 201;
+  @body body: TestSuite;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}/suites")
+@get
+@operationId("listSuites")
+@summary("List test suites")
+@doc("List suites in a project. Supports parent_ref filter and include_descendants. Requires agent:ro, agent:rw, or admin.")
+op listSuites(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @query
+  @doc("Filter by parent suite UUID or TS-<KEY>-<n> code; omit for all; empty for roots only.")
+  parent_ref?: string,
+
+  @query
+  @doc("When true with parent_ref, include the full subtree under that parent.")
+  include_descendants?: boolean,
+
+  @query
+  @doc("When true (admin only), include soft-deleted suites.")
+  include_deleted?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: TestSuite[];
+  };
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/suites/{suiteRef}")
+@get
+@operationId("getSuite")
+@summary("Get test suite")
+@doc("Get a suite by UUID or TS-<KEY>-<n> code. Optionally returns descendant suites and cases.")
+op getSuite(
+  @path
+  @doc("Suite UUID or TS-<KEY>-<n> code.")
+  suiteRef: string,
+
+  @query
+  @doc("When true, include descendant suites and cases in the subtree.")
+  include_descendants?: boolean,
+
+  @query
+  @doc("When true (admin only), include soft-deleted suites.")
+  include_deleted?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: SuiteDetail;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/suites/{suiteRef}")
+@patch
+@operationId("updateSuite")
+@summary("Update test suite")
+@doc("Update suite name/description or reparent. Cycle detection returns 400. Code is immutable. Requires agent:rw or admin.")
+op updateSuite(
+  @path
+  @doc("Suite UUID or TS-<KEY>-<n> code.")
+  suiteRef: string,
+
+  @body body: UpdateSuiteRequest,
+): {
+  @statusCode statusCode: 200;
+  @body body: TestSuite;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/suites/{suiteRef}")
+@delete
+@operationId("deleteSuite")
+@summary("Soft-delete test suite")
+@doc("Soft-delete an empty suite. Returns 409 if non-deleted child suites or cases exist. Requires agent:rw or admin.")
+op deleteSuite(
+  @path
+  @doc("Suite UUID or TS-<KEY>-<n> code.")
+  suiteRef: string,
+): {
+  @statusCode statusCode: 204;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 409;
+  @body body: ProblemDetails;
+};
+
+// ---------------------------------------------------------------------------
+// Test cases (REQ-CAT-003..009)
+// ---------------------------------------------------------------------------
+
+@doc("Request body for creating a test case.")
+model CreateTestCaseRequest {
+  @doc("Case title (required, non-empty).")
+  @minLength(1)
+  title: string;
+
+  @doc("Optional suite UUID or TS-<KEY>-<n> code in the same project.")
+  suite_ref?: string;
+
+  @doc("Optional description.")
+  description?: string;
+
+  @doc("Optional preconditions.")
+  preconditions?: string;
+
+  @doc("Ordered steps; order is preserved exactly.")
+  steps?: TestStep[];
+
+  @doc("Overall expected result.")
+  expected_result?: string;
+
+  @doc("Priority (default medium).")
+  priority?: TestCasePriority;
+
+  @doc("Status (default active).")
+  status?: TestCaseStatus;
+
+  @doc("Optional automation key (unique per project while set). Soft delete keeps the key reserved; only clearing via PATCH frees it.")
+  automation_key?: string;
+
+  @doc("Tags (trimmed, empty dropped, deduplicated).")
+  tags?: string[];
+}
+
+@doc("Request body for updating a test case (optimistic concurrency via version / If-Match).")
+model UpdateTestCaseRequest {
+  @doc("Expected current version; required for optimistic concurrency when If-Match is absent.")
+  version?: int32;
+
+  @doc("Case title.")
+  @minLength(1)
+  title?: string;
+
+  @doc("Suite UUID or TS-<KEY>-<n> code; empty string clears suite membership.")
+  suite_ref?: string;
+
+  @doc("Description.")
+  description?: string;
+
+  @doc("Preconditions.")
+  preconditions?: string;
+
+  @doc("Ordered steps.")
+  steps?: TestStep[];
+
+  @doc("Overall expected result.")
+  expected_result?: string;
+
+  @doc("Priority.")
+  priority?: TestCasePriority;
+
+  @doc("Status.")
+  status?: TestCaseStatus;
+
+  @doc("Automation key; empty string clears to NULL and frees the key for reuse (REQ-CAT-006). Soft delete alone does not free a set key (REQ-CAT-009).")
+  automation_key?: string;
+
+  @doc("Tags (trimmed, empty dropped, deduplicated).")
+  tags?: string[];
+}
+
+@route("/v1/projects/{projectKey}/test-cases")
+@post
+@operationId("createTestCase")
+@summary("Create test case")
+@doc("Create a test case with server-assigned TC-<KEY>-<n> code, revision 1, and audit entry. Requires agent:rw or admin.")
+op createTestCase(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @body body: CreateTestCaseRequest,
+): {
+  @statusCode statusCode: 201;
+  @body body: TestCase;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 409;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}/test-cases")
+@get
+@operationId("listTestCases")
+@summary("List test cases")
+@doc("List test cases in a project with optional filters. Requires agent:ro, agent:rw, or admin.")
+op listTestCases(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  ...CursorPageParams,
+
+  @query
+  @doc("Filter by suite UUID or TS-<KEY>-<n> code.")
+  suite_ref?: string,
+
+  @query
+  @doc("When true with suite_ref, include cases in descendant suites.")
+  include_descendants?: boolean,
+
+  @query
+  @doc("Filter by status.")
+  status?: TestCaseStatus,
+
+  @query
+  @doc("Filter by tag (exact match after normalization).")
+  tag?: string,
+
+  @query
+  @doc("Filter by automation_key (case-sensitive).")
+  automation_key?: string,
+
+  @query
+  @doc("When true (admin only), include soft-deleted cases.")
+  include_deleted?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @body body: CursorPage<TestCase>;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/test-cases/{caseRef}")
+@get
+@operationId("getTestCase")
+@summary("Get test case")
+@doc("Get a test case by UUID or TC-<KEY>-<n> code. Returns version and ETag. Requires agent:ro, agent:rw, or admin.")
+op getTestCase(
+  @path
+  @doc("Case UUID or TC-<KEY>-<n> code.")
+  caseRef: string,
+
+  @query
+  @doc("When true (admin only), include soft-deleted cases.")
+  include_deleted?: boolean,
+): {
+  @statusCode statusCode: 200;
+  @header
+  @doc("Entity tag matching the current version (e.g. \\\"1\\\").")
+  etag: string;
+
+  @body body: TestCase;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/test-cases/{caseRef}/revisions")
+@get
+@operationId("listTestCaseRevisions")
+@summary("List test case revisions")
+@doc("Read-only ordered list of append-only test_case_revisions. Remains available after the case is soft-deleted. Requires agent:ro, agent:rw, or admin.")
+op listTestCaseRevisions(
+  @path
+  @doc("Case UUID or TC-<KEY>-<n> code.")
+  caseRef: string,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: TestCaseRevision[];
+  };
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/test-cases/{caseRef}")
+@patch
+@operationId("updateTestCase")
+@summary("Update test case")
+@doc("Optimistic-concurrency update. Provide version in body and/or If-Match. Stale version returns 409/412. Requires agent:rw or admin.")
+op updateTestCase(
+  @path
+  @doc("Case UUID or TC-<KEY>-<n> code.")
+  caseRef: string,
+
+  @header
+  @doc("Optional If-Match entity tag (quoted version).")
+  ifMatch?: string,
+
+  @body body: UpdateTestCaseRequest,
+): {
+  @statusCode statusCode: 200;
+  @header
+  @doc("Updated entity tag.")
+  etag: string;
+
+  @body body: TestCase;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 409;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 412;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/test-cases/{caseRef}")
+@delete
+@operationId("deleteTestCase")
+@summary("Soft-delete test case")
+@doc("Soft-delete a test case. Code is never reused; revisions remain readable. Requires agent:rw or admin.")
+op deleteTestCase(
+  @path
+  @doc("Case UUID or TC-<KEY>-<n> code.")
+  caseRef: string,
+): {
+  @statusCode statusCode: 204;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};

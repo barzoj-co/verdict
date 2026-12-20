@@ -1,10 +1,10 @@
-# Verdict Architecture (T-02)
+# Verdict Architecture (T-03)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), and T-02 operator tenant provisioning, scoped bearer tokens, and append-only audit reads.
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, and T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency).
 
 ## Layout
 
@@ -15,8 +15,8 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/verdict` | Process entrypoint |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
-| `internal/service` | Domain services (auth/tenant/token/audit) |
-| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth helpers |
+| `internal/service` | Domain services (auth/tenant/token/audit + catalog) |
+| `internal/store/postgres` | PostgreSQL driver, migrations, tenant context, auth + catalog helpers |
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
@@ -31,6 +31,9 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - `GET /healthz`, `GET /readyz` (unauthenticated)
   - `POST/GET /v1/tokens`, `DELETE /v1/tokens/{tokenId}` (bearer `vrd_…`, `admin` scope)
   - `GET /v1/audit-log` (bearer `vrd_…`, `admin` scope; read-only)
+  - Projects: `POST/GET /v1/projects`, `GET/PATCH/DELETE /v1/projects/{projectKey}`
+  - Suites: `POST/GET /v1/projects/{projectKey}/suites`, `GET/PATCH/DELETE /v1/suites/{suiteRef}`
+  - Cases: `POST/GET /v1/projects/{projectKey}/test-cases`, `GET/PATCH/DELETE /v1/test-cases/{caseRef}`, `GET /v1/test-cases/{caseRef}/revisions`
 - **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
   - `GET /admin/v1/healthz` (unauthenticated)
   - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
@@ -44,7 +47,16 @@ Auth rules:
 - Operator routes are absent from the public OpenAPI document by construction.
 - Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`). A project-restricted admin token may mint only tokens whose `project_ids` are a non-empty subset of its own restriction. `project_ids: []` is rejected; omitted or null means unrestricted.
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, and test case endpoint. Project create/update/delete require `admin`. Suite/case writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`).
+
+## Catalog behavior (T-03)
+
+- **Projects:** key `^[A-Z][A-Z0-9]{1,9}$`; duplicate active key in a tenant → `409`; soft delete via `deleted_at`/`deleted_by`; `include_deleted=true` is admin-only. Recreating a previously used key continues `suite_seq`/`case_seq` from the highest prior counters so retained `TS-`/`TC-` codes never collide. Key lookup prefers the live row, then the newest tombstone. Update/delete authorize and mutate by project id. Children of a soft-deleted project are `404` unless an admin read uses `include_deleted=true`.
+- **Suites:** nestable via optional `parent_id`; server-assigned immutable codes `TS-<KEY>-<n>` from atomic `projects.suite_seq`; cycle detection on reparent → `400`; reparent and delete lock the live project and suite rows; soft delete rejected with `409` when non-deleted child suites or cases exist; codes never reused.
+- **Cases:** optional `suite_id` (nullable after migration `007`); server-assigned immutable codes `TC-<KEY>-<n>` from atomic `projects.case_seq`; ordered `steps` JSONB; status `active|draft|deprecated`; optional case-sensitive `automation_key` unique per project while set (partial unique index `test_cases_automation_key_uidx` from migration `008` — soft delete does **not** free the key; only an explicit `PATCH` that clears `automation_key` to `NULL` frees it for reuse); tags trimmed/deduplicated on write and list filters; optimistic concurrency via body `version` and/or `If-Match` (stale → `409`/`412`, including a compare-and-swap race); each create/update appends `test_case_revisions` and `audit_log` in the same tenant transaction. Soft-deleted cases stay readable by ID/code with `include_deleted=true` (admin); `GET .../revisions` remains available after soft delete. **No `requirement_refs`** anywhere in TypeSpec, Go, or DB.
+- **Project-scoped tokens:** optional `project_ids` deny → `404` on project/suite/case access outside the allowlist; `CreateProject` with a non-nil `project_ids` restriction → `403`.
+
+Suite/case path parameters accept UUID or human code (`suiteRef` / `caseRef`).
 
 ## Code generation pipeline
 
@@ -73,17 +85,22 @@ Lookup/storage errors during authentication return `503`; missing, malformed, un
 | `VERDICT_DEFAULT_TENANT_SLUG` | Required when `VERDICT_MODE=single` |
 | `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
 
-`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`.
+`Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`. All catalog queries run inside `WithTenant`.
 
 In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the default tenant if needed, and, when that tenant has no tokens, issues an initial `admin` bearer secret and prints it once to the process log. Concurrent first starts serialize on the tenant row; only the winner receives the secret.
 
-### Domain schema (auth-relevant)
+### Domain schema
 
 - `tenants` — operator-managed registry
 - `api_tokens` — `token_hash` (SHA-256 hex), `actor_type`, `scopes`, optional `project_ids`, soft-revoke via `revoked_at` / `revoked_by` (never physical delete)
+- `projects` — per-tenant keys; `suite_seq` / `case_seq` monotonic counters
+- `test_suites` — nestable tree; codes `TS-<KEY>-<n>`
+- `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; `current_revision`; no `requirement_refs`
+- `test_case_revisions` — append-only JSON snapshots
+- `issue_links`, `test_runs`, `test_run_expected_cases`, `ci_ingests`, `test_results`, `unmapped_results` — present from T-01 (no public CRUD yet beyond schema)
 - `audit_log` — append-only with `actor`, `actor_type`, `action`, `entity_type`, `entity_id`, `details`
 
-Mutations `tenant.create`, `token.create`, and `token.revoke` write audit rows in the same database transaction.
+Catalog mutations write audit rows (`project.*`, `suite.*`, `test_case.*`) in the same database transaction as the change. Case create/update also inserts a `test_case_revisions` row.
 
 ### Enforcement
 
