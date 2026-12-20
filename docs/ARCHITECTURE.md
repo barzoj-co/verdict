@@ -1,10 +1,10 @@
-# Verdict Architecture (T-08)
+# Verdict Architecture (T-09)
 
 This document describes only what is implemented in the current tree.
 
 ## Purpose
 
-Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, T-05 full-text / trigram / faceted search over live catalog data, T-06 unified test runs with frozen expected-case snapshots and append-only result revisions, T-07 bulk CI ingest (JUnit XML / Robot Framework `output.xml`) with append-only unmapped results, and T-08 visibility (run not-run list, per-case history, failing/flaky analytics) plus ops baselines (indexes, backup/restore verification).
+Verdict is an open-core, multi-tenant, API-first headless Test Management System. The tree covers T-00 bootstrap, T-01 multi-tenant domain schema (FORCE RLS, append-only grants, single/multi mode), T-02 operator tenant provisioning / scoped bearer tokens / append-only audit reads, T-03 catalog CRUD for projects, nestable test suites, and test cases (including soft deletes, append-only revisions, and optimistic concurrency), T-04 tracker-agnostic external issue links with optional provider adapters and cross-project coverage, T-05 full-text / trigram / faceted search over live catalog data, T-06 unified test runs with frozen expected-case snapshots and append-only result revisions, T-07 bulk CI ingest (JUnit XML / Robot Framework `output.xml`) with append-only unmapped results, T-08 visibility (run not-run list, per-case history, failing/flaky analytics) plus ops baselines (indexes, backup/restore verification), and T-09 Streamable HTTP MCP at `/mcp` over the shared domain service.
 
 ## Layout
 
@@ -15,7 +15,9 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/verdict` | Process entrypoint |
 | `cmd/junitconv` | Converts `go test -json` → JUnit XML for CI ingest (`key_rule=name`) |
 | `internal/junitconv` | JUnit conversion + `automation_key` mapping for CI ingest |
-| `internal/server` | HTTP wiring over generated `strict-server` handlers |
+| `internal/server` | HTTP wiring over generated `strict-server` handlers + MCP mount |
+| `internal/transport/mcp` | Streamable HTTP MCP tools (official Go SDK); decode → `internal/service` → encode |
+| `internal/apiencode` | Shared REST/MCP response mapping from store rows to public API shapes |
 | `internal/auth` | Bearer/operator auth middleware, scopes, token secrets |
 | `internal/service` | Domain services (auth/tenant/token/audit + catalog + issue links + search + runs + ingest) |
 | `internal/ingest` | JUnit / Robot Framework XML parsers (no DB imports); XXE rejection and duplicate collapse |
@@ -24,12 +26,12 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `migrations/` | Embedded forward-only SQL migrations |
 | `internal/apigen` | Bidirectional contract tests (OpenAPI ↔ mux) for public and operator |
 | `internal/archtest` | Import boundary enforcement for DB drivers |
-| `test/e2e` | Real Postgres + live HTTP E2E harness |
+| `test/e2e` | Real Postgres + live HTTP/MCP E2E harness |
 | `docs/` | Engineering standards and this architecture note |
 
 ## HTTP surfaces
 
-Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two Go packages:
+Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two Go packages, plus an MCP Streamable HTTP endpoint outside OpenAPI:
 
 - **Public** (`gen/openapi/verdict-public.yaml` → `gen/go/publicapi`):
   - `GET /healthz`, `GET /readyz` (unauthenticated)
@@ -49,8 +51,13 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
 - **Operator** (`gen/openapi/verdict-operator.yaml` → `gen/go/operatorapi`):
   - `GET /admin/v1/healthz` (unauthenticated)
   - `POST/GET /admin/v1/tenants`, `GET /admin/v1/tenants/{tenantId}` (`VERDICT_OPERATOR_KEY` bearer)
+- **MCP** (`POST /mcp`, Streamable HTTP via `github.com/modelcontextprotocol/go-sdk`):
+  - Served by the same `verdict` binary and mux as REST (not a separate process)
+  - Stateless Streamable HTTP (`JSONResponse`); bearer `vrd_…` required (same middleware path as `/v1/*`)
+  - Tools call the exact same `internal/service` layer as REST; handlers only decode/encode (`ENG-MCP-3`)
+  - Core tools: `list_projects`, `search_test_cases`, `get_test_case`, `get_issue_coverage`, `get_run_summary`, `get_test_case_history`, `list_unmapped_results`, `get_flaky_tests`, `create_test_case`, `update_test_case`, `link_issue`, `create_test_run`, `submit_test_result`
 
-Handlers are generated `strict-server` adapters on stdlib `net/http`. Public and operator muxes mount in one binary behind `internal/auth` middleware.
+Handlers are generated `strict-server` adapters on stdlib `net/http`. Public, operator, and MCP handlers mount in one binary behind `internal/auth` middleware.
 
 ### Errors & pagination
 
@@ -59,16 +66,16 @@ Handlers are generated `strict-server` adapters on stdlib `net/http`. Public and
 
 Auth rules:
 
-- Public API uses bearer API tokens only in v1 (no OIDC).
-- Operator key and public `vrd_` tokens are not interchangeable: each surface returns `401` for the other credential.
+- Public API and MCP use bearer API tokens only in v1 (no OIDC).
+- Operator key and public `vrd_` tokens are not interchangeable: each surface returns `401` for the other credential (including `/mcp`).
 - `VERDICT_OPERATOR_KEY` must be non-empty and must not use the `vrd_` prefix; startup fatals via `auth.ValidateOperatorKey`, and middleware treats a `vrd_`-shaped configured key as empty (neither surface authenticates with it).
 - HTTP mux construction always wraps handlers with auth middleware (zero-initialized `Options` fails closed; health probes stay open).
-- Operator routes are absent from the public OpenAPI document by construction.
-- Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
+- Operator routes are absent from the public OpenAPI document by construction; `/mcp` is intentionally outside OpenAPI.
+- Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache). MCP rejects these at the HTTP transport with the same Problem Details shape as REST.
 - Tenant-wide token list/revoke and audit-log reads require an unrestricted tenant admin (`admin` scope and `project_ids` absent / SQL `NULL`). A project-scoped `admin` token (`project_ids` non-nil, including empty) gets `403` on those APIs.
 - Public `CreateToken` rejects `actor_type=operator` (`400`), empty `project_ids: []` (`400`), and any mint that widens beyond the caller's allowlist when the caller is project-restricted (`403`). `ProjectIDs != nil` means restricted everywhere (consistent with catalog `AllowedProject`).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, search, and run endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Run reads and visibility (history / failing / flaky) require `agent:ro`, `agent:rw`, or `admin`. Run writes (create/finish/submit results) and CI ingest require `agent:rw`, `admin`, or `ci:ingest` (`ci:ingest` is limited to `source=ci` runs; `agent:ro` → `403`). Listing unmapped results requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Result `reporter` is derived from the token (`ci` for `actor_type=ci`, etc.) and never from the request body.
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`) on every project, suite, test case, issue-link, search, and run endpoint. Project create/update/delete require `admin`. Suite/case/issue-link writes require `agent:rw` or `admin` (`agent:ro` / `ci:ingest` → `403`). Issue coverage is readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Search requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Run reads and visibility (history / failing / flaky) require `agent:ro`, `agent:rw`, or `admin`. Run writes (create/finish/submit results) and CI ingest require `agent:rw`, `admin`, or `ci:ingest` (`ci:ingest` is limited to `source=ci` runs; `agent:ro` → `403`). Listing unmapped results requires `agent:ro`, `agent:rw`, or `admin` (`ci:ingest` → `403`). Result `reporter` is derived from the token (`ci` for `actor_type=ci`, etc.) and never from the request body. MCP tools reuse these same service-enforced rules: read tools succeed for `agent:ro`; write tools return an MCP tool error (`isError: true`, equivalent to `403`) with zero DB mutations.
 
 ## Catalog behavior (T-03)
 

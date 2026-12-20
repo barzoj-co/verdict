@@ -37,9 +37,9 @@ type MiddlewareConfig struct {
 	Now         func() time.Time
 }
 
-// Middleware authenticates public (/v1/*) and operator (/admin/*) routes.
+// Middleware authenticates public (/v1/*), MCP (/mcp), and operator (/admin/*) routes.
 // Health probes stay unauthenticated. Public vrd_ tokens are rejected on
-// operator routes and the operator key is rejected on public routes.
+// operator routes and the operator key is rejected on public/MCP routes.
 // OperatorKey must not use the vrd_ prefix (see ValidateOperatorKey); a
 // vrd_-prefixed configured key authenticates neither surface.
 func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
@@ -79,7 +79,7 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 				return
 
-			case strings.HasPrefix(path, "/v1/"):
+			case strings.HasPrefix(path, "/v1/"), isMCPPath(path):
 				if !LooksLikeAPIToken(raw) || constantTimeEqualString(raw, opKey) {
 					writeUnauthorized(w)
 					return
@@ -126,6 +126,10 @@ func isPublicHealth(path string) bool {
 
 func isOperatorHealth(path string) bool {
 	return path == "/admin/v1/healthz"
+}
+
+func isMCPPath(path string) bool {
+	return path == "/mcp" || strings.HasPrefix(path, "/mcp/")
 }
 
 func bearerToken(header string) (string, bool) {

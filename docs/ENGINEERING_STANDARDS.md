@@ -27,7 +27,7 @@ Verify: CI runs `make generate` and fails on `git diff`; grep finds no handwritt
 
 Verify: E2E parity tests compare MCP and REST results; reviewers reject logic in `internal/transport/*`.
 
-Note: MCP surface is not implemented in T-00; standards above apply from the milestone that introduces `/mcp`.
+Note: `/mcp` Streamable HTTP is live (`internal/transport/mcp`) using the official Go MCP SDK.
 
 ## ENG-PRIN — Engineering Postulates (KISS, DRY, SOLID)
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 )
@@ -70,7 +71,7 @@ func (a *PublicAPI) SearchTestCases(ctx context.Context, request publicapi.Searc
 
 	out := make([]publicapi.VerdictCommonTestCase, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapTestCase(it))
+		out = append(out, apiencode.MapTestCase(it))
 	}
 	resp := publicapi.SearchTestCases200JSONResponse{Items: out}
 	if next != "" {
@@ -122,7 +123,7 @@ func (a *PublicAPI) SearchSuites(ctx context.Context, request publicapi.SearchSu
 
 	out := make([]publicapi.VerdictCommonTestSuite, 0, len(items))
 	for _, it := range items {
-		out = append(out, mapSuite(it))
+		out = append(out, apiencode.MapSuite(it))
 	}
 	resp := publicapi.SearchSuites200JSONResponse{Items: out}
 	if next != "" {

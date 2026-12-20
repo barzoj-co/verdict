@@ -9,6 +9,7 @@ import (
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
+	mcptport "github.com/barzoj-co/verdict/internal/transport/mcp"
 )
 
 // DBPinger is satisfied by the Postgres store for readiness checks.
@@ -101,15 +102,30 @@ func NewMux(public *PublicAPI, operator *OperatorAPI) http.Handler {
 
 // NewMuxWithAuth mounts handlers and wraps them with bearer/operator auth.
 // Auth middleware always wraps the mux so zero-initialized Options fails closed
-// (unauthenticated /v1/* and /admin/* requests get 401; health probes stay open).
+// (unauthenticated /v1/*, /mcp, and /admin/* requests get 401; health probes stay open).
 func NewMuxWithAuth(public *PublicAPI, operator *OperatorAPI, opts Options) http.Handler {
 	mux := http.NewServeMux()
 	MountPublic(mux, public)
 	MountOperator(mux, operator)
+	MountMCP(mux, public)
 	return auth.Middleware(auth.MiddlewareConfig{
 		OperatorKey: opts.OperatorKey,
 		Tokens:      opts.Tokens,
 	})(mux)
+}
+
+// MountMCP registers the Streamable HTTP MCP handler at /mcp.
+func MountMCP(mux *http.ServeMux, public *PublicAPI) {
+	deps := mcptport.Deps{}
+	if public != nil {
+		deps.Catalog = public.Catalog
+		deps.IssueLinks = public.IssueLinks
+		deps.Search = public.Search
+		deps.Runs = public.Runs
+	}
+	h := mcptport.NewHandler(deps)
+	mux.Handle("/mcp", h)
+	mux.Handle("/mcp/", h)
 }
 
 // NewServer builds an http.Server with sane timeouts.
