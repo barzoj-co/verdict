@@ -19,7 +19,8 @@ services:
       postgres:
         condition: service_healthy
     # -bootstrap-roles creates verdict_migrator / verdict_app and installs pg_trgm.
-    command: ["/verdict", "-bootstrap-roles"]
+    # Args only — image ENTRYPOINT is already /verdict.
+    command: ["-bootstrap-roles"]
     environment:
       VERDICT_HTTP_ADDR: ":8080"
       VERDICT_MODE: multi

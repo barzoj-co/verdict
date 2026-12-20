@@ -1,0 +1,88 @@
+# Generic single-node production template.
+# Usage (from this directory):
+#   cp .env.example .env   # then edit CHANGE_ME_* values
+#   docker compose -f compose.prod.yml up -d
+#
+# Postgres and verdict stay on the internal Docker network.
+# Only Caddy publishes host ports 80/443.
+
+name: verdict
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-verdict}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      VERDICT_APP_PASSWORD: ${VERDICT_APP_PASSWORD:?VERDICT_APP_PASSWORD is required}
+      VERDICT_MIGRATOR_PASSWORD: ${VERDICT_MIGRATOR_PASSWORD:?VERDICT_MIGRATOR_PASSWORD is required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sh:/docker-entrypoint-initdb.d/01-verdict-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-verdict}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - internal
+
+  # Migrations run inside the verdict process (Open → Migrate as verdict_migrator).
+  # -bootstrap-roles is idempotent: creates helper roles / grants when missing and
+  # never rewrites passwords for roles that already exist (e.g. from postgres-init).
+  verdict:
+    image: ${VERDICT_IMAGE:-ghcr.io/barzoj-co/verdict:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Args only — image ENTRYPOINT is already /verdict.
+    command: ["-bootstrap-roles"]
+    environment:
+      VERDICT_HTTP_ADDR: ${VERDICT_HTTP_ADDR:-:8080}
+      VERDICT_MODE: ${VERDICT_MODE:-multi}
+      VERDICT_DEFAULT_TENANT_SLUG: ${VERDICT_DEFAULT_TENANT_SLUG:-}
+      VERDICT_OPERATOR_KEY: ${VERDICT_OPERATOR_KEY:?VERDICT_OPERATOR_KEY is required}
+      VERDICT_ADMIN_DATABASE_URL: ${VERDICT_ADMIN_DATABASE_URL:?VERDICT_ADMIN_DATABASE_URL is required}
+      VERDICT_MIGRATOR_DATABASE_URL: ${VERDICT_MIGRATOR_DATABASE_URL:?VERDICT_MIGRATOR_DATABASE_URL is required}
+      VERDICT_APP_DATABASE_URL: ${VERDICT_APP_DATABASE_URL:?VERDICT_APP_DATABASE_URL is required}
+      VERDICT_APP_PASSWORD: ${VERDICT_APP_PASSWORD:?VERDICT_APP_PASSWORD is required}
+      VERDICT_MIGRATOR_PASSWORD: ${VERDICT_MIGRATOR_PASSWORD:?VERDICT_MIGRATOR_PASSWORD is required}
+    healthcheck:
+      test: ["CMD", "/verdict", "-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - internal
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      verdict:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?API_DOMAIN is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

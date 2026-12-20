@@ -157,9 +157,11 @@ Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant 
 
 ## Packaging
 
-- Multi-stage `Dockerfile`: Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot`
-- `compose.yml` runs the Go server with `postgres:16-alpine`, `-bootstrap-roles`, and `VERDICT_OPERATOR_KEY`
+- Multi-stage `Dockerfile`: Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot` (`-healthcheck` probes local `/healthz` for container healthchecks)
+- `compose.yml` is the local developer stack: `postgres:16-alpine`, `-bootstrap-roles`, and `VERDICT_OPERATOR_KEY` with host-published ports
+- `deploy/` is the generic single-node production template: internal Postgres + Verdict (image from GHCR), Caddy reverse proxy with `{$API_DOMAIN}`, `.env.example`, `postgres-init.sh` (first-boot roles/`pg_trgm`), `backup.sh`, and `smoke.sh`
+- `.github/workflows/release-image.yml` builds and pushes `ghcr.io/<owner>/<repo>` on `main` (`main`, `sha-<short>`), `v*` tags (`vX.Y.Z`, `latest`), and `workflow_dispatch`
 
 ## CI baseline
 
-GitHub Actions workflows pin third-party actions to full 40-character commit SHAs, declare least-privilege `permissions`, and run generate-drift checks, `go vet`, race tests with coverage gate (≥ 70%), golangci-lint, govulncheck, gosec, CodeQL (`go` + `actions`), dependency review, Postgres 16 E2E, and `scripts/no-leak.sh`.
+GitHub Actions workflows pin third-party actions to full 40-character commit SHAs, declare least-privilege `permissions`, and run generate-drift checks, `go vet`, race tests with coverage gate (≥ 70%), golangci-lint, govulncheck, gosec, CodeQL (`go` + `actions`), dependency review, Postgres 16 E2E, `scripts/no-leak.sh`, and GHCR image publish on release triggers.
