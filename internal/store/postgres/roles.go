@@ -95,10 +95,100 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`); err != nil {
 		return fmt.Errorf("postgres: grant app schema: %w", err)
 	}
+	if err := ensureHelperRoles(ctx, pool); err != nil {
+		return err
+	}
 	if err := ensureExtensions(ctx, pool); err != nil {
 		return err
 	}
 	return nil
+}
+
+// ensureHelperRoles creates NOLOGIN helper roles used as SECURITY DEFINER owners.
+// These roles never receive LOGIN or BYPASSRLS; verdict_app stays isolated.
+// verdict_migrator is granted membership so migrations can ALTER FUNCTION ... OWNER TO
+// the helpers (PostgreSQL requires membership to reassign ownership).
+func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool) error {
+	for _, role := range []string{"verdict_auth", "verdict_operator"} {
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
+			return fmt.Errorf("postgres: check role %s: %w", role, err)
+		}
+		if !exists {
+			stmt := fmt.Sprintf(
+				`CREATE ROLE %s NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`,
+				role,
+			)
+			if _, err := pool.Exec(ctx, stmt); err != nil {
+				return fmt.Errorf("postgres: create role %s: %w", role, err)
+			}
+		}
+	}
+	// USAGE is always required. CREATE is needed while auth helper migrations run:
+	// 005 ALTER FUNCTION ... OWNER TO, and 006 SET ROLE + CREATE OR REPLACE.
+	// Do not re-grant CREATE on every boot once that chain has finished.
+	needCreate, err := helperRolesNeedSchemaCreate(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if needCreate {
+		if _, err := pool.Exec(ctx, `GRANT USAGE, CREATE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
+			return fmt.Errorf("postgres: grant helper schema privileges: %w", err)
+		}
+	} else {
+		if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
+			return fmt.Errorf("postgres: grant helper schema usage: %w", err)
+		}
+		if _, err := pool.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM verdict_auth, verdict_operator`); err != nil {
+			return fmt.Errorf("postgres: revoke helper schema create: %w", err)
+		}
+	}
+	// Membership only — migrator is NOINHERIT so table privileges do not leak via INHERIT.
+	if _, err := pool.Exec(ctx, `GRANT verdict_auth TO verdict_migrator`); err != nil {
+		return fmt.Errorf("postgres: grant verdict_auth to migrator: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `GRANT verdict_operator TO verdict_migrator`); err != nil {
+		return fmt.Errorf("postgres: grant verdict_operator to migrator: %w", err)
+	}
+	return nil
+}
+
+// helperRolesNeedSchemaCreate is true until the auth-helper migration chain that
+// requires schema CREATE on the helper roles has finished (currently through 006).
+func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+	var hasTable bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM information_schema.tables
+			WHERE table_schema = 'public' AND table_name = 'schema_migrations'
+		)`).Scan(&hasTable); err != nil {
+		return false, fmt.Errorf("postgres: check schema_migrations for helper CREATE: %w", err)
+	}
+	if !hasTable {
+		return true, nil
+	}
+	var applied bool
+	if err := pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM schema_migrations WHERE version = '006_auth_audit_lock.sql'
+		)`).Scan(&applied); err != nil {
+		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
+	}
+	return !applied, nil
+}
+
+// EnsureHelperRoles creates NOLOGIN verdict_auth / verdict_operator via AdminDSN.
+func EnsureHelperRoles(ctx context.Context, adminDSN string) error {
+	if adminDSN == "" {
+		return fmt.Errorf("postgres: admin DSN is required to ensure helper roles")
+	}
+	pool, err := pgxpool.New(ctx, adminDSN)
+	if err != nil {
+		return fmt.Errorf("postgres: open admin pool for helper roles: %w", err)
+	}
+	defer pool.Close()
+	return ensureHelperRoles(ctx, pool)
 }
 
 // EnsureExtensions creates database extensions that require elevated privileges.

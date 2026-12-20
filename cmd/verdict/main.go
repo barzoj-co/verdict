@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/barzoj-co/verdict/internal/server"
+	"github.com/barzoj-co/verdict/internal/service"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
@@ -45,14 +46,30 @@ func main() {
 		log.Fatal("VERDICT_DEFAULT_TENANT_SLUG is required when VERDICT_MODE=single")
 	}
 
+	operatorKey := os.Getenv("VERDICT_OPERATOR_KEY")
+	if operatorKey == "" {
+		log.Fatal("VERDICT_OPERATOR_KEY is required")
+	}
+
 	store, err := postgres.Open(ctx, cfg)
 	if err != nil {
 		log.Fatalf("open store: %v", err)
 	}
 	defer store.Close()
+	if store.DefaultAdminSecret != "" {
+		log.Printf("single-mode initial admin token (shown once): %s", store.DefaultAdminSecret)
+		store.DefaultAdminSecret = ""
+	}
+
+	authSvc := &service.AuthService{Store: store}
+	public := &server.PublicAPI{DB: store, Auth: authSvc}
+	operator := &server.OperatorAPI{Auth: authSvc}
 
 	addr := envOr("VERDICT_HTTP_ADDR", ":8080")
-	mux := server.NewMux(&server.PublicAPI{DB: store}, &server.OperatorAPI{})
+	mux := server.NewMuxWithAuth(public, operator, server.Options{
+		OperatorKey: operatorKey,
+		Tokens:      store,
+	})
 	srv := server.NewServer(addr, mux)
 
 	go func() {

@@ -1,0 +1,12 @@
+package service
+
+import "errors"
+
+var (
+	// ErrInvalid indicates a bad client request.
+	ErrInvalid = errors.New("invalid")
+	// ErrForbidden indicates insufficient scope.
+	ErrForbidden = errors.New("forbidden")
+	// ErrUnauthorized indicates missing/invalid credentials (rarely returned from service).
+	ErrUnauthorized = errors.New("unauthorized")
+)

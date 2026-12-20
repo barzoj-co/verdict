@@ -7,6 +7,8 @@ import (
 
 	operatorapi "github.com/barzoj-co/verdict/gen/go/operatorapi"
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/auth"
+	"github.com/barzoj-co/verdict/internal/service"
 )
 
 // DBPinger is satisfied by the Postgres store for readiness checks.
@@ -16,11 +18,14 @@ type DBPinger interface {
 
 // PublicAPI implements the generated public strict-server interface.
 type PublicAPI struct {
-	DB DBPinger
+	DB   DBPinger
+	Auth *service.AuthService
 }
 
 // OperatorAPI implements the generated operator strict-server interface.
-type OperatorAPI struct{}
+type OperatorAPI struct {
+	Auth *service.AuthService
+}
 
 // GetHealthz returns process liveness.
 func (a *PublicAPI) GetHealthz(ctx context.Context, _ publicapi.GetHealthzRequestObject) (publicapi.GetHealthzResponseObject, error) {
@@ -45,6 +50,12 @@ func (a *PublicAPI) GetReadyz(ctx context.Context, _ publicapi.GetReadyzRequestO
 func (a *OperatorAPI) GetAdminHealthz(ctx context.Context, _ operatorapi.GetAdminHealthzRequestObject) (operatorapi.GetAdminHealthzResponseObject, error) {
 	_ = ctx
 	return operatorapi.GetAdminHealthz200JSONResponse{Status: operatorapi.Ok}, nil
+}
+
+// Options configures HTTP mounting including auth middleware.
+type Options struct {
+	OperatorKey string
+	Tokens      auth.TokenLookup
 }
 
 // MountPublic registers public strict handlers on mux.
@@ -73,10 +84,21 @@ func NewOperatorMux(operator *OperatorAPI) *http.ServeMux {
 
 // NewMux mounts public and operator strict handlers on a stdlib ServeMux.
 func NewMux(public *PublicAPI, operator *OperatorAPI) http.Handler {
+	return NewMuxWithAuth(public, operator, Options{})
+}
+
+// NewMuxWithAuth mounts handlers and wraps them with bearer/operator auth.
+func NewMuxWithAuth(public *PublicAPI, operator *OperatorAPI, opts Options) http.Handler {
 	mux := http.NewServeMux()
 	MountPublic(mux, public)
 	MountOperator(mux, operator)
-	return mux
+	if opts.Tokens == nil && opts.OperatorKey == "" {
+		return mux
+	}
+	return auth.Middleware(auth.MiddlewareConfig{
+		OperatorKey: opts.OperatorKey,
+		Tokens:      opts.Tokens,
+	})(mux)
 }
 
 // NewServer builds an http.Server with sane timeouts.

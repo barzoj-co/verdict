@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +18,9 @@ type Store struct {
 	pool *pgxpool.Pool
 	// DefaultTenant is set in single-tenant mode after EnsureDefaultTenant.
 	DefaultTenant uuid.UUID
+	// DefaultAdminSecret is set once when single-mode bootstrap issues the
+	// initial admin token. Callers should print it once and clear the field.
+	DefaultAdminSecret string
 }
 
 // Config controls role bootstrap, migrations, and runtime database access.
@@ -70,6 +74,9 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 				return err
 			}
 		} else if cfg.AdminDSN != "" {
+			if err := EnsureHelperRoles(ctx, cfg.AdminDSN); err != nil {
+				return err
+			}
 			if err := EnsureExtensions(ctx, cfg.AdminDSN); err != nil {
 				return err
 			}
@@ -77,7 +84,17 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		if err := requireExtensions(ctx, cfg.MigratorDSN); err != nil {
 			return err
 		}
-		return Migrate(ctx, cfg.MigratorDSN)
+		if err := Migrate(ctx, cfg.MigratorDSN); err != nil {
+			return err
+		}
+		// Re-run helper grants after migrate so post-005 path revokes CREATE on
+		// public (migrator cannot revoke admin-granted schema privileges).
+		if cfg.AdminDSN != "" {
+			if err := EnsureHelperRoles(ctx, cfg.AdminDSN); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
@@ -98,12 +115,21 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 	}
 
 	store := &Store{pool: pool}
-	tenantID, err := store.EnsureDefaultTenant(ctx, mode, cfg.DefaultTenantSlug)
+	defaultSlug := strings.TrimSpace(cfg.DefaultTenantSlug)
+	tenantID, err := store.EnsureDefaultTenant(ctx, mode, defaultSlug)
 	if err != nil {
 		pool.Close()
 		return nil, err
 	}
 	store.DefaultTenant = tenantID
+	if mode == ModeSingle && tenantID != uuid.Nil {
+		secret, err := store.ensureSingleModeAdminToken(ctx, tenantID, defaultSlug)
+		if err != nil {
+			pool.Close()
+			return nil, err
+		}
+		store.DefaultAdminSecret = secret
+	}
 	return store, nil
 }
 
