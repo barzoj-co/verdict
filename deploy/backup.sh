@@ -5,27 +5,56 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Load Compose env (deploy/.env) when present. Explicit shell exports still win:
-# values already set in the environment are left unchanged (set -a + source skips
-# overriding only if the file uses :- defaults; we source after capturing overrides).
+# Load selected keys from a Compose-style .env without bash `source`.
+# Compose files are not shell scripts: `$`, spaces, and `$$` must not be expanded
+# or executed here. Explicit non-empty environment values win over the file.
+load_compose_env_key() {
+	local want="$1"
+	local file="$2"
+	local line key raw value
+	if [[ -n "${!want-}" ]]; then
+		return 0
+	fi
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		line="${line%$'\r'}"
+		line="${line#"${line%%[![:space:]]*}"}"
+		[[ -z "$line" || "$line" == \#* ]] && continue
+		if [[ "$line" == export[[:space:]]* ]]; then
+			line="${line#export}"
+			line="${line#"${line%%[![:space:]]*}"}"
+		fi
+		[[ "$line" == *=* ]] || continue
+		key="${line%%=*}"
+		raw="${line#*=}"
+		key="${key%"${key##*[![:space:]]}"}"
+		[[ "$key" == "$want" ]] || continue
+		if [[ "$raw" =~ ^\"(.*)\"[[:space:]]*$ ]]; then
+			value="${BASH_REMATCH[1]}"
+		elif [[ "$raw" =~ ^\'(.*)\'[[:space:]]*$ ]]; then
+			value="${BASH_REMATCH[1]}"
+		else
+			value="${raw#"${raw%%[![:space:]]*}"}"
+			value="${value%"${value##*[![:space:]]}"}"
+			# Unquoted Compose values may carry a trailing ` # comment`.
+			if [[ "$value" == *[[:space:]]#* ]]; then
+				value="${value%%[[:space:]]#*}"
+				value="${value%"${value##*[![:space:]]}"}"
+			fi
+		fi
+		# Compose escapes a literal `$` as `$$`.
+		value="${value//\$\$/\$}"
+		printf -v "$want" '%s' "$value"
+		return 0
+	done <"$file"
+}
+
 ENV_FILE="${ENV_FILE:-.env}"
 if [[ -f "$ENV_FILE" ]]; then
-	# Preserve caller overrides for keys backup.sh cares about.
-	_bak_POSTGRES_DB="${POSTGRES_DB-}"
-	_bak_POSTGRES_USER="${POSTGRES_USER-}"
-	_bak_BACKUP_DIR="${BACKUP_DIR-}"
-	_bak_RETENTION_DAYS="${RETENTION_DAYS-}"
-	_bak_COMPOSE_FILE="${COMPOSE_FILE-}"
-	set -a
-	# shellcheck disable=SC1090
-	source "$ENV_FILE"
-	set +a
-	[[ -n "${_bak_POSTGRES_DB}" ]] && POSTGRES_DB="${_bak_POSTGRES_DB}"
-	[[ -n "${_bak_POSTGRES_USER}" ]] && POSTGRES_USER="${_bak_POSTGRES_USER}"
-	[[ -n "${_bak_BACKUP_DIR}" ]] && BACKUP_DIR="${_bak_BACKUP_DIR}"
-	[[ -n "${_bak_RETENTION_DAYS}" ]] && RETENTION_DAYS="${_bak_RETENTION_DAYS}"
-	[[ -n "${_bak_COMPOSE_FILE}" ]] && COMPOSE_FILE="${_bak_COMPOSE_FILE}"
-	unset _bak_POSTGRES_DB _bak_POSTGRES_USER _bak_BACKUP_DIR _bak_RETENTION_DAYS _bak_COMPOSE_FILE
+	load_compose_env_key POSTGRES_DB "$ENV_FILE"
+	load_compose_env_key POSTGRES_USER "$ENV_FILE"
+	load_compose_env_key BACKUP_DIR "$ENV_FILE"
+	load_compose_env_key RETENTION_DAYS "$ENV_FILE"
+	load_compose_env_key COMPOSE_FILE "$ENV_FILE"
 fi
 
 COMPOSE_FILE="${COMPOSE_FILE:-compose.prod.yml}"

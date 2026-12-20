@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"sync"
@@ -212,6 +213,63 @@ func TestEnsureRolesRequiresAdminPrivilege(t *testing.T) {
 	appCfg.AdminDSN = cfg.AppDSN
 	if err := EnsureRoles(ctx, appCfg); err == nil {
 		t.Fatal("expected EnsureRoles to reject verdict_app as admin")
+	}
+}
+
+func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	adminPool, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+
+	role := "boot_createrole_" + uuid.NewString()[:8]
+	pass := "boot-createrole-pass"
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(
+		`CREATE ROLE %s LOGIN NOSUPERUSER CREATEROLE NOCREATEDB NOINHERIT PASSWORD %s`,
+		pgxQuoteIdent(role), quoteLiteral(pass),
+	)); err != nil {
+		t.Fatalf("create createrole admin: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, err := pgxpool.New(context.Background(), cfg.AdminDSN)
+		if err != nil {
+			t.Errorf("cleanup pool: %v", err)
+			return
+		}
+		defer cleanup.Close()
+		if _, err := cleanup.Exec(context.Background(), `DROP ROLE IF EXISTS `+pgxQuoteIdent(role)); err != nil {
+			t.Errorf("drop role %s: %v", role, err)
+		}
+	})
+
+	u, err := url.Parse(cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(role, pass)
+	createroleDSN := u.String()
+
+	limited := cfg
+	limited.AdminDSN = createroleDSN
+	if err := EnsureRoles(ctx, limited); err != nil {
+		t.Fatalf("EnsureRoles with CREATEROLE admin after grants exist: %v", err)
+	}
+	if err := EnsureHelperRoles(ctx, createroleDSN); err != nil {
+		t.Fatalf("EnsureHelperRoles with CREATEROLE admin after grants exist: %v", err)
 	}
 }
 
