@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -303,7 +304,7 @@ func robotStatus(st robotStatusEl) (string, *string, *int64) {
 		mapped = "passed"
 	case "FAIL":
 		mapped = "failed"
-	case "SKIP":
+	case "SKIP", "NOT_RUN":
 		mapped = "skipped"
 	}
 	var msg *string
@@ -311,14 +312,20 @@ func robotStatus(st robotStatusEl) (string, *string, *int64) {
 	if text != "" {
 		msg = &text
 	}
+	// Prefer modern elapsed (seconds); fall back to legacy elapsedtime (ms).
+	// Leave duration unset when neither attribute yields a usable value.
 	var dur *int64
-	if st.Elapsed != "" {
-		if ms, ok := secondsToMs(st.Elapsed); ok {
-			dur = &ms
-		}
+	if ms, ok := robotDurationMs(st.Elapsed, st.ElapsedTime); ok {
+		dur = &ms
 	}
-	// Robot often uses start/end timestamps; leave duration unset when elapsed absent.
 	return mapped, msg, dur
+}
+
+func robotDurationMs(elapsed, elapsedTime string) (int64, bool) {
+	if ms, ok := secondsToMs(elapsed); ok {
+		return ms, true
+	}
+	return millisAttrToMs(elapsedTime)
 }
 
 func secondsToMs(raw string) (int64, bool) {
@@ -335,6 +342,22 @@ func secondsToMs(raw string) (int64, bool) {
 		f = 0
 	}
 	return int64(f * 1000), true
+}
+
+// millisAttrToMs parses legacy Robot Framework elapsedtime (integer milliseconds).
+func millisAttrToMs(raw string) (int64, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	if n < 0 {
+		n = 0
+	}
+	return n, true
 }
 
 func charsetReader(charset string, input io.Reader) (io.Reader, error) {
@@ -422,9 +445,10 @@ type robotTest struct {
 }
 
 type robotStatusEl struct {
-	Status  string `xml:"status,attr"`
-	Start   string `xml:"starttime,attr"`
-	End     string `xml:"endtime,attr"`
-	Elapsed string `xml:"elapsed,attr"`
-	Text    string `xml:",chardata"`
+	Status      string `xml:"status,attr"`
+	Start       string `xml:"starttime,attr"`
+	End         string `xml:"endtime,attr"`
+	Elapsed     string `xml:"elapsed,attr"`     // modern RF: seconds (float)
+	ElapsedTime string `xml:"elapsedtime,attr"` // legacy RF: milliseconds (int)
+	Text        string `xml:",chardata"`
 }

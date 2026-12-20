@@ -166,7 +166,7 @@ Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), o
 ### Mapping
 
 - **JUnit** (`REQ-ING-001`): accepts both `<testsuites><testsuite><testcase>` and root `<testsuite><testcase>` (Playwright, Maestro, Gradle, XCTest, Go/gotestsum, pytest variants). Default `automation_key` is `classname.name` when `classname` is non-empty, else `name` (`key_rule=name` always uses `name`). Status: `<error>` → `error`, `<failure>` → `failed`, `<skipped>` → `skipped`, else `passed`. Duration from `time` (seconds → `duration_ms`); failure/error message+body stored as `error_message`. Declared XML charsets (`ISO-8859-1`, `windows-1252`, `UTF-16`, …) are accepted as a passthrough because the JSON request body is already UTF-8.
-- **Robot** (`REQ-ING-002`): `<robot>` → nested `<suite>` → `<test>` → `<status status="PASS|FAIL|SKIP">`. Long name `Root.Sub.TestName` is the `automation_key`. PASS/FAIL/SKIP → passed/failed/skipped. Same charset passthrough as JUnit.
+- **Robot** (`REQ-ING-002`): `<robot>` → nested `<suite>` → `<test>` → `<status status="PASS|FAIL|SKIP|NOT_RUN">`. Long name `Root.Sub.TestName` is the `automation_key`. PASS → passed, FAIL → failed, SKIP/NOT_RUN → skipped; any other status → failed. Duration prefers modern `elapsed` (seconds → `duration_ms`), else legacy `elapsedtime` (integer milliseconds); invalid/negative values are ignored or clamped to zero. Same charset passthrough as JUnit.
 - Matched keys resolve against `test_run_expected_cases.automation_key` for the run (never auto-creates cases). Unknown keys go to `unmapped_results` (`REQ-ING-003`).
 
 ### Duplicates, idempotency, non-fatal CI, limits
