@@ -159,6 +159,47 @@ ALTER TABLE test_results
 DROP TRIGGER IF EXISTS test_results_mark_superseded_trg ON test_results;
 DROP FUNCTION IF EXISTS test_results_mark_superseded();
 
+-- ENG-STOR-1: forbid mutating content columns and resurrecting superseded rows
+-- even if a role somehow holds broader UPDATE privileges.
+CREATE OR REPLACE FUNCTION test_results_immutable_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.is_current IS FALSE AND NEW.is_current IS TRUE THEN
+    RAISE EXCEPTION 'test_results: cannot resurrect a superseded row'
+      USING ERRCODE = 'check_violation';
+  END IF;
+  IF NEW.tenant_id IS DISTINCT FROM OLD.tenant_id
+     OR NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.run_id IS DISTINCT FROM OLD.run_id
+     OR NEW.test_case_id IS DISTINCT FROM OLD.test_case_id
+     OR NEW.ingest_id IS DISTINCT FROM OLD.ingest_id
+     OR NEW.status IS DISTINCT FROM OLD.status
+     OR NEW.duration_ms IS DISTINCT FROM OLD.duration_ms
+     OR NEW.message IS DISTINCT FROM OLD.message
+     OR NEW.stack_trace IS DISTINCT FROM OLD.stack_trace
+     OR NEW.notes IS DISTINCT FROM OLD.notes
+     OR NEW.error_message IS DISTINCT FROM OLD.error_message
+     OR NEW.artifact_url IS DISTINCT FROM OLD.artifact_url
+     OR NEW.step_results IS DISTINCT FROM OLD.step_results
+     OR NEW.reporter IS DISTINCT FROM OLD.reporter
+     OR NEW.actor IS DISTINCT FROM OLD.actor
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at
+  THEN
+    RAISE EXCEPTION 'test_results: content columns are immutable'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS test_results_immutable_guard_trg ON test_results;
+CREATE TRIGGER test_results_immutable_guard_trg
+  BEFORE UPDATE ON test_results
+  FOR EACH ROW
+  EXECUTE FUNCTION test_results_immutable_guard();
+
 -- Column-level UPDATE so the app can flip is_current/superseded_by only.
 REVOKE ALL ON TABLE test_results FROM PUBLIC, verdict_app;
 GRANT SELECT, INSERT ON TABLE test_results TO verdict_app;

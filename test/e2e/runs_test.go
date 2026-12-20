@@ -16,7 +16,8 @@ func runsMux(t *testing.T) http.Handler {
 }
 
 func TestUnifiedTestRunsAndResults(t *testing.T) {
-	// TC-TMS-30..36, TC-TMS-41 / REQ-RUN-001..007
+	// TC-TMS-30..36 / REQ-RUN-001..007 (1:1). Cross-tenant RLS is covered separately
+	// without claiming TC-TMS-41 (reserved for CI re-ingest idempotency / T-07).
 	mux := runsMux(t)
 	adminA := provisionTenant(t, mux, "run-a-"+uuid.NewString()[:8])
 	adminB := provisionTenant(t, mux, "run-b-"+uuid.NewString()[:8])
@@ -35,6 +36,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	})
 
 	mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{"key": "TMS", "name": "Runs TMS"})
+	mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{"key": "ANDR", "name": "Android"})
 	mustJSON(t, mux, http.MethodPost, "/v1/projects", adminB.Secret, map[string]any{"key": "TMS", "name": "Other TMS"})
 
 	root := mustCreateSuite(t, mux, rwTok.Secret, "TMS", "Root", nil)
@@ -42,6 +44,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 	_ = mustCreateSuite(t, mux, createToken(t, mux, adminB.Secret, map[string]any{
 		"name": "brw", "actor_type": "agent", "scopes": []string{"agent:rw"},
 	}).Secret, "TMS", "Other root", nil)
+	andrSuite := mustCreateSuite(t, mux, rwTok.Secret, "ANDR", "Andr root", nil)
 
 	caseRoot := mustCreateCase(t, mux, rwTok.Secret, "TMS", map[string]any{
 		"title": "Root case", "status": "active", "suite_ref": root.Code, "tags": []string{"smoke"},
@@ -53,6 +56,9 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 		"title": "Draft case", "status": "draft", "suite_ref": root.Code,
 	})
 	_ = caseDraft
+	andrCase := mustCreateCase(t, mux, rwTok.Secret, "ANDR", map[string]any{
+		"title": "Andr case", "status": "active", "suite_ref": andrSuite.Code, "tags": []string{"mobile"},
+	})
 
 	otherTenantCase := mustCreateCase(t, mux, createToken(t, mux, adminB.Secret, map[string]any{
 		"name": "brw2", "actor_type": "agent", "scopes": []string{"agent:rw"},
@@ -443,7 +449,7 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 		}
 	})
 
-	t.Run("TC-TMS-41_cross_tenant_rls_isolation", func(t *testing.T) {
+	t.Run("cross_tenant_rls_isolation", func(t *testing.T) {
 		runA := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
 			"name": "tenant-a-run", "source": "manual", "case_ids": []string{caseRoot.ID},
 		})
@@ -459,6 +465,53 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 		})
 		if submit.Code != http.StatusNotFound {
 			t.Fatalf("cross-tenant submit: got %d", submit.Code)
+		}
+	})
+
+	t.Run("filter_scope_soft_delete_retention_cross_project", func(t *testing.T) {
+		filterRun := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/runs", rwTok.Secret, map[string]any{
+			"name": "filter-auth", "source": "manual", "filter": map[string]any{"tags": []string{"auth"}},
+		})
+		if filterRun.Code != http.StatusCreated {
+			t.Fatalf("filter scope: %d %s", filterRun.Code, filterRun.Body.String())
+		}
+		var filterBody struct {
+			ScopeKind string `json:"scope_kind"`
+			Summary   struct {
+				Expected int `json:"expected"`
+			} `json:"summary"`
+		}
+		mustDecode(t, filterRun.Body, &filterBody)
+		if filterBody.ScopeKind != "filter" || filterBody.Summary.Expected != 1 {
+			t.Fatalf("filter scope payload: %+v", filterBody)
+		}
+
+		softTarget := mustCreateCase(t, mux, rwTok.Secret, "TMS", map[string]any{
+			"title": "Soft-delete retain", "status": "active", "suite_ref": root.Code,
+		})
+		softRun := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
+			"name": "soft-retain", "source": "manual", "case_ids": []string{softTarget.ID},
+		})
+		del := mustJSON(t, mux, http.MethodDelete, "/v1/test-cases/"+softTarget.Code, rwTok.Secret, nil)
+		if del.Code != http.StatusNoContent {
+			t.Fatalf("soft delete case: %d %s", del.Code, del.Body.String())
+		}
+		afterDel := mustJSON(t, mux, http.MethodGet, "/v1/runs/"+softRun.ID, roTok.Secret, nil)
+		var softRetained struct {
+			Summary struct {
+				Expected int `json:"expected"`
+			} `json:"summary"`
+		}
+		mustDecode(t, afterDel.Body, &softRetained)
+		if softRetained.Summary.Expected != 1 {
+			t.Fatalf("soft-deleted case dropped from existing run snapshot: %+v", softRetained.Summary)
+		}
+
+		crossProj := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/runs", rwTok.Secret, map[string]any{
+			"name": "cross-project", "source": "manual", "case_ids": []string{andrCase.ID},
+		})
+		if crossProj.Code != http.StatusNotFound && crossProj.Code != http.StatusBadRequest {
+			t.Fatalf("same-tenant cross-project case_ids: got %d %s", crossProj.Code, crossProj.Body.String())
 		}
 	})
 

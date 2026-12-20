@@ -135,7 +135,7 @@ Manual and CI use the same endpoints and identical result shapes; they differ on
 - Identify the case by `case_id` or `case_code` from the frozen snapshot; outside the snapshot → `400` Problem Details (`REQ-RUN-006`)
 - `reporter` (`human`|`agent`|`ci`) is derived from the authenticated token's `actor_type` and is never taken from the request body
 
-Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current=true` after marking the prior current row `is_current=false` / `superseded_by` in the same tenant transaction (migration `011` grants `UPDATE` on `test_results` for that flip only; prior row content is never overwritten and `DELETE` remains revoked). An audit entry (`test_result.supersede` or `test_result.create`) is written; the current-result count for that case stays 1.
+Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current=true` after marking the prior current row `is_current=false` / `superseded_by` in the same tenant transaction (migration `011` grants column-level `UPDATE (is_current, superseded_by)` only; prior row content is never overwritten and `DELETE` remains revoked). Duplicate `case_id` items in one batch are allowed: later items supersede earlier ones and the `201` response reloads `is_current`/`superseded_by` so flags match the committed state. An audit entry (`test_result.supersede` or `test_result.create`) is written; the current-result count for that case stays 1.
 
 ### Completion & reads (`REQ-RUN-007`)
 

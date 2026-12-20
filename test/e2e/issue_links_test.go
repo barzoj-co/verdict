@@ -316,7 +316,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		andrProjectID := projectIDByKey(t, mux, adminA.Secret, "ANDR")
 		bckndProjectID := projectIDByKey(t, mux, adminA.Secret, "BCKND")
 		seedRunResult(t, adminPool, tenantID, andrProjectID, uuid.MustParse(andrSuiteBody.ID), uuid.MustParse(andrCaseBody.ID), "main", "passed")
-		seedRunResult(t, adminPool, tenantID, bckndProjectID, uuid.MustParse(bckndSuiteBody.ID), uuid.MustParse(bckndCaseBody.ID), "main", "failed")
+		seedRunResult(t, adminPool, tenantID, bckndProjectID, uuid.MustParse(bckndSuiteBody.ID), uuid.MustParse(bckndCaseBody.ID), "main", "error")
 		seedRunResult(t, adminPool, tenantID, andrProjectID, uuid.MustParse(andrSuiteBody.ID), uuid.MustParse(andrCaseBody.ID), "main", "failed") // newer
 
 		// Also link other tenant with same key — must not leak.
@@ -340,6 +340,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 				TotalCases int `json:"total_cases"`
 				Passed     int `json:"passed"`
 				Failed     int `json:"failed"`
+				Error      int `json:"error"`
 				NotRun     int `json:"not_run"`
 			} `json:"summary"`
 		}
@@ -350,6 +351,9 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		if body.Summary.Failed < 1 {
 			t.Fatalf("expected failed count: %+v", body.Summary)
 		}
+		if body.Summary.Error != 1 {
+			t.Fatalf("expected error status counted in summary (not not_run): %+v", body.Summary)
+		}
 		for _, c := range body.Cases {
 			if c.ProjectKey != "ANDR" && c.ProjectKey != "BCKND" {
 				t.Fatalf("unexpected project: %s", c.ProjectKey)
@@ -358,6 +362,9 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 				if c.LatestStatus != "failed" || len(c.LastNStatuses) == 0 {
 					t.Fatalf("andr statuses: %+v", c)
 				}
+			}
+			if c.TestCaseCode == bckndCaseBody.Code && c.LatestStatus != "error" {
+				t.Fatalf("bcknd latest_status want error, got %+v", c)
 			}
 		}
 
