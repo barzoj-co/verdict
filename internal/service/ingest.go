@@ -88,18 +88,39 @@ func (s *RunService) IngestProjectReport(ctx context.Context, p *auth.Principal,
 	if n := trimOpt(in.Name); n != nil {
 		name = *n
 	}
-	run, err := s.CreateTestRun(ctx, p, projectKey, CreateTestRunInput{
+
+	// Atomic create+ingest so a persistence failure never leaves an empty source=ci run.
+	runIn := postgres.CreateTestRunInput{
+		ProjectID:   proj.ID,
 		Name:        name,
 		Source:      "ci",
-		Branch:      in.Branch,
-		CommitSHA:   in.CommitSHA,
-		Release:     in.Release,
-		PipelineURL: in.PipelineURL,
-	})
-	if err != nil {
-		return nil, err
+		ScopeKind:   "project",
+		ScopeFilter: map[string]any{},
+		Branch:      trimOpt(in.Branch),
+		CommitSHA:   trimOpt(in.CommitSHA),
+		Release:     trimOpt(in.Release),
+		PipelineURL: trimOpt(in.PipelineURL),
 	}
-	return s.applyIngest(ctx, p, run, parsed, in)
+	storeIn := postgres.IngestReportInput{
+		Format:    out.Format,
+		Payload:   []byte(in.XML),
+		Entries:   toStoreEntries(parsed),
+		Reporter:  reporterFromPrincipal(p),
+		Actor:     p.Name,
+		ActorType: string(p.ActorType),
+		Finish:    in.Finish,
+	}
+	run, res, err := s.Store.CreateTestRunAndIngestReport(ctx, p.TenantID, runIn, storeIn, p.Name, string(p.ActorType))
+	if err != nil {
+		return nil, mapRunStoreErr(err)
+	}
+	id := run.ID
+	out.RunID = &id
+	out.MatchedCount = res.MatchedCount
+	out.UnmappedCount = res.UnmappedCount
+	out.UnchangedCount = res.UnchangedCount
+	out.Finished = res.Finished
+	return out, nil
 }
 
 // IngestRunReport appends a report to an existing run.
@@ -203,24 +224,42 @@ func (s *RunService) parseReport(in IngestReportInput) (*ingest.ParseResult, err
 }
 
 func (s *RunService) mapParseErr(out *IngestReportOutcome, nonFatal bool, err error) (*IngestReportOutcome, error) {
+	// Unsupported format / key_rule are request validation errors (HTTP 400),
+	// never softened by non_fatal.
+	if errors.Is(err, ErrInvalid) {
+		return nil, err
+	}
 	code := "malformed_xml"
 	switch {
 	case errors.Is(err, ingest.ErrXXE):
 		code = "xxe_rejected"
 	case errors.Is(err, ingest.ErrMalformed):
 		code = "malformed_xml"
-	case errors.Is(err, ErrInvalid):
-		if nonFatal {
-			out.Errors = append(out.Errors, IngestIssue{Code: "invalid_request", Message: err.Error()})
-			return out, nil
-		}
-		return nil, err
 	}
 	if nonFatal {
 		out.Errors = append(out.Errors, IngestIssue{Code: code, Message: err.Error()})
 		return out, nil
 	}
 	return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+}
+
+func toStoreEntries(parsed *ingest.ParseResult) []postgres.IngestEntry {
+	if parsed == nil {
+		return nil
+	}
+	entries := make([]postgres.IngestEntry, 0, len(parsed.Entries))
+	for _, e := range parsed.Entries {
+		entries = append(entries, postgres.IngestEntry{
+			AutomationKey:   e.AutomationKey,
+			RawName:         e.RawName,
+			Status:          e.Status,
+			DurationMs:      e.DurationMs,
+			ErrorMessage:    e.ErrorMessage,
+			Duplicate:       e.Duplicate,
+			OccurrenceCount: e.OccurrenceCount,
+		})
+	}
+	return entries
 }
 
 func parseWarnings(parsed *ingest.ParseResult) []IngestIssue {
@@ -244,24 +283,11 @@ func (s *RunService) applyIngest(ctx context.Context, p *auth.Principal, run *po
 	id := run.ID
 	out.RunID = &id
 
-	entries := make([]postgres.IngestEntry, 0, len(parsed.Entries))
-	for _, e := range parsed.Entries {
-		entries = append(entries, postgres.IngestEntry{
-			AutomationKey:   e.AutomationKey,
-			RawName:         e.RawName,
-			Status:          e.Status,
-			DurationMs:      e.DurationMs,
-			ErrorMessage:    e.ErrorMessage,
-			Duplicate:       e.Duplicate,
-			OccurrenceCount: e.OccurrenceCount,
-		})
-	}
-
 	storeIn := postgres.IngestReportInput{
 		RunID:     run.ID,
 		Format:    out.Format,
 		Payload:   []byte(in.XML),
-		Entries:   entries,
+		Entries:   toStoreEntries(parsed),
 		Reporter:  reporterFromPrincipal(p),
 		Actor:     p.Name,
 		ActorType: string(p.ActorType),

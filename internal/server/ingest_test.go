@@ -122,4 +122,29 @@ func TestIngestHandlersErrorMapping(t *testing.T) {
 			t.Fatalf("got %T", resp)
 		}
 	})
+
+	t.Run("invalid_format_and_key_rule_400_with_non_fatal", func(t *testing.T) {
+		apiBig := &PublicAPI{Runs: svc, IngestMaxBytes: 1 << 20}
+		badFormat := publicapi.IngestReportRequest{Format: publicapi.VerdictCommonIngestFormat("tap"), Xml: xml}
+		resp, err := apiBig.IngestProjectReport(ctxCI, publicapi.IngestProjectReportRequestObject{
+			ProjectKey: "TMS", Params: publicapi.IngestProjectReportParams{NonFatal: &nf}, Body: &badFormat,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := resp.(publicapi.IngestProjectReport400JSONResponse); !ok {
+			t.Fatalf("invalid format: got %T", resp)
+		}
+		badRule := publicapi.VerdictCommonAutomationKeyRule("classname_only")
+		badKey := publicapi.IngestReportRequest{Format: publicapi.Junit, Xml: xml, KeyRule: &badRule}
+		resp, err = apiBig.IngestProjectReport(ctxCI, publicapi.IngestProjectReportRequestObject{
+			ProjectKey: "TMS", Params: publicapi.IngestProjectReportParams{NonFatal: &nf}, Body: &badKey,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := resp.(publicapi.IngestProjectReport400JSONResponse); !ok {
+			t.Fatalf("invalid key_rule: got %T", resp)
+		}
+	})
 }

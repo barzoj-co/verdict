@@ -57,4 +57,36 @@ func TestIngestProjectReportNonFatalAndScopes(t *testing.T) {
 	if len(out.Errors) == 0 || out.Errors[0].Code != "xxe_rejected" {
 		t.Fatalf("xxe: %+v", out.Errors)
 	}
+
+	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "tap", XML: xml, NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid format with non_fatal: %v", err)
+	}
+	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "junit", KeyRule: "classname_only", XML: xml, NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid key_rule with non_fatal: %v", err)
+	}
+}
+
+func TestIngestProjectReportAtomicPersistenceFailure(t *testing.T) {
+	ctx := context.Background()
+	projectID := uuid.New()
+	store := &runFakeStore{
+		project:   &postgres.Project{ID: projectID, Key: "TMS"},
+		run:       &postgres.TestRun{ID: uuid.New(), ProjectID: projectID, ProjectKey: "TMS", Source: "ci", Status: "running"},
+		ingestErr: errors.New("forced persistence failure"),
+	}
+	svc := &service.RunService{Store: store}
+	ci := &auth.Principal{TenantID: uuid.New(), Name: "ci", ActorType: auth.ActorCI, Scopes: []auth.Scope{auth.ScopeCIIngest}}
+	xml := `<testsuites><testsuite><testcase classname="a" name="b"/></testsuite></testsuites>`
+	_, err := svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "junit", XML: xml, NonFatal: true,
+	})
+	if err == nil {
+		t.Fatal("expected persistence error")
+	}
 }
