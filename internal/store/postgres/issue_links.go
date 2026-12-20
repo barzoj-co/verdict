@@ -258,6 +258,10 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 				result.Created = false
 				return nil
 			}
+			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT issue_link_insert`)
+			return err
+		}
+		if _, err := tx.Exec(ctx, `RELEASE SAVEPOINT issue_link_insert`); err != nil {
 			return err
 		}
 		details := map[string]any{

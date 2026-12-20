@@ -231,4 +231,14 @@ func TestIssueLinkListDeleteAndCoveragePaths(t *testing.T) {
 	}
 }
 
+func TestAmbiguousProvidersError(t *testing.T) {
+	err := &service.AmbiguousProvidersError{Candidates: []string{"asana", "custom"}}
+	if err.Error() == "" {
+		t.Fatal("empty error string")
+	}
+	if !errors.Is(err, service.ErrConflict) {
+		t.Fatal("expected ErrConflict via Is")
+	}
+}
+
 func strPtr(s string) *string { return &s }

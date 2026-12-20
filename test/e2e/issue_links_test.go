@@ -99,7 +99,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		t.Fatalf("andr case: %d %s", andrCase.Code, andrCase.Body.String())
 	}
 	var andrCaseBody struct {
-		ID  string `json:"id"`
+		ID   string `json:"id"`
 		Code string `json:"code"`
 	}
 	mustDecode(t, andrCase.Body, &andrCaseBody)
@@ -329,10 +329,10 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		var body struct {
 			Provider string `json:"provider"`
 			Cases    []struct {
-				TestCaseCode   string   `json:"test_case_code"`
-				ProjectKey     string   `json:"project_key"`
-				LatestStatus   string   `json:"latest_status"`
-				LastNStatuses  []string `json:"last_n_statuses"`
+				TestCaseCode  string   `json:"test_case_code"`
+				ProjectKey    string   `json:"project_key"`
+				LatestStatus  string   `json:"latest_status"`
+				LastNStatuses []string `json:"last_n_statuses"`
 			} `json:"cases"`
 			Summary struct {
 				TotalCases int `json:"total_cases"`
@@ -427,13 +427,14 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		mustJSON(t, mux, http.MethodDelete, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links/"+unlinkID, rwTok.Secret, nil)
 		after := mustJSON(t, mux, http.MethodGet, "/v1/issues/coverage?provider=github&issue_key="+url.QueryEscape("acme-co/core#42"), roTok.Secret, nil)
 		var afterBody struct {
+			Cases   []any `json:"cases"`
 			Summary struct {
 				TotalCases int `json:"total_cases"`
 			} `json:"summary"`
 		}
 		mustDecode(t, after.Body, &afterBody)
-		if afterBody.Summary.TotalCases != 0 {
-			t.Fatalf("unlinked still in coverage: %+v", afterBody)
+		if afterBody.Summary.TotalCases != 0 || len(afterBody.Cases) != 0 {
+			t.Fatalf("soft-deleted link still in coverage: %+v", afterBody)
 		}
 	})
 
