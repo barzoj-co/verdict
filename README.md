@@ -12,7 +12,7 @@ curl -sS localhost:8080/healthz
 curl -sS localhost:8080/readyz
 ```
 
-Runtime requires `VERDICT_APP_DATABASE_URL` and `VERDICT_MIGRATOR_DATABASE_URL`. Local compose passes `-bootstrap-roles` with `VERDICT_ADMIN_DATABASE_URL` (CREATEROLE/superuser) so first boot can create `verdict_migrator` / `verdict_app` and install required extensions (`pg_trgm`). Passwords are set only when those roles are created. The app URL must connect as `verdict_app` (non-superuser, no `BYPASSRLS`). See `.env.example`.
+Runtime requires `VERDICT_APP_DATABASE_URL` and `VERDICT_MIGRATOR_DATABASE_URL`. Local compose passes `-bootstrap-roles` (args only; image `ENTRYPOINT` is `/verdict`) with `VERDICT_ADMIN_DATABASE_URL`. That admin connection must be a **superuser**, or the **database and `public` schema owner with `CREATEROLE`**, so first boot can create `verdict_migrator` / `verdict_app`, grant `CONNECT`/schema privileges, and install `pg_trgm`. `CREATEROLE` alone is not enough. Passwords are set only when those roles are created. The app URL must authenticate as `verdict_app` for both `session_user` and `current_user` (non-superuser, no `BYPASSRLS`). See `.env.example` and [`deploy/README.md`](deploy/README.md) for the production template.
 
 ## Develop
 

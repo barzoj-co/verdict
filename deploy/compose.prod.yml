@@ -22,7 +22,14 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./postgres-init.sh:/docker-entrypoint-initdb.d/01-verdict-roles.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-verdict}"]
+      # Probe TCP (not the Unix socket). Socket readiness answers while first-boot
+      # init scripts in /docker-entrypoint-initdb.d are still running; TCP accepts
+      # connections only after init completes.
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER:-postgres}\" -d \"$${POSTGRES_DB:-verdict}\"",
+        ]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -34,7 +41,9 @@ services:
   # -bootstrap-roles is idempotent: creates helper roles / grants when missing and
   # never rewrites passwords for roles that already exist (e.g. from postgres-init).
   verdict:
-    image: ${VERDICT_IMAGE:-ghcr.io/barzoj-co/verdict:latest}
+    # Default matches release-image.yml tags published on every main push.
+    # Pin to vX.Y.Z or sha-... for production releases.
+    image: ${VERDICT_IMAGE:-ghcr.io/barzoj-co/verdict:main}
     restart: unless-stopped
     depends_on:
       postgres:

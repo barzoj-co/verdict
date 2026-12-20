@@ -1,0 +1,33 @@
+# Keep the image build context free of local tooling, secrets, and dumps.
+# Especially: never let a host api/node_modules overwrite the clean npm ci layer.
+.git
+.github
+
+gen/
+bin/
+dist/
+coverage.out
+coverage.html
+*.test
+*.out
+junit.xml
+test-results/
+
+**/node_modules
+node_modules/
+api/node_modules/
+.tsp/
+tsp-output/
+
+.env
+.env.*
+!.env.example
+.idea/
+.vscode/
+*.swp
+.DS_Store
+*.pem
+
+deploy/backups/
+deploy/.env
+*.sql.gz

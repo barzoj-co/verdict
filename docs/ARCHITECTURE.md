@@ -203,9 +203,9 @@ Query params for cases (all combinable): optional `q`, `project` (key or UUID), 
 
 ### Roles
 
-1. **Admin** (`VERDICT_ADMIN_DATABASE_URL`, optional): `-bootstrap-roles` creates `verdict_migrator` / `verdict_app`, NOLOGIN helpers `verdict_auth` / `verdict_operator`, and installs `pg_trgm`.
+1. **Admin** (`VERDICT_ADMIN_DATABASE_URL`, optional): `-bootstrap-roles` creates `verdict_migrator` / `verdict_app`, NOLOGIN helpers `verdict_auth` / `verdict_operator`, grants `CONNECT`/schema privileges, and installs `pg_trgm`. Requires a **superuser**, or the **database and `public` schema owner with `CREATEROLE`**. `CREATEROLE` alone cannot finish those grants or `CREATE EXTENSION`. When CONNECT/schema privileges (including helper `USAGE`/`CREATE` and migrator membership) already match the expected state, bootstrap continues even if the admin cannot re-`GRANT` or `REVOKE` them. Helper `CREATE` revoke still consults `schema_migrations`; if the admin cannot read that table, the migrator DSN is used for the version check.
 2. **Migrator** (`VERDICT_MIGRATOR_DATABASE_URL`, required): applies embedded SQL migrations. Owns schema objects. No `TRUNCATE`. No `BYPASSRLS`.
-3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool as `verdict_app`. Startup asserts non-superuser / no `BYPASSRLS`.
+3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool must authenticate as `verdict_app` for both `session_user` and `current_user`. Startup asserts non-superuser / no `BYPASSRLS` and rejects privileged `SET ROLE` overlays.
 4. **Helpers** (`verdict_auth`, `verdict_operator`): NOLOGIN, no `BYPASSRLS`. Own narrowly-scoped `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`). Function ACLs revoke `PUBLIC EXECUTE` and grant `EXECUTE` only to `verdict_app` — never cross-tenant table `SELECT`. Helpers keep `USAGE` on `public` after bootstrap; `CREATE` is granted only until the auth-helper migration chain (`005`/`006`) finishes, then admin `EnsureHelperRoles` revokes it (migrator cannot revoke admin-granted schema privileges).
 
 Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Lookup succeeds only for tokens whose tenant is `active` and not soft-deleted. Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. Creating a tenant whose slug already exists is a conflict unless that tenant has no tokens yet (single-mode bootstrap / recovery), in which case the operator call issues the initial admin token. That recovery path locks the tenant row so concurrent callers cannot mint more than one initial admin token. `last_used_at` updates run inside `WithTenant` after tenant resolution.
@@ -252,10 +252,10 @@ Every tenant-owned table keeps `ENABLE` + `FORCE ROW LEVEL SECURITY` and tenant 
 
 ## Packaging
 
-- Multi-stage `Dockerfile`: Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot` (`-healthcheck` probes local `/healthz` for container healthchecks)
+- Multi-stage `Dockerfile` (with `.dockerignore` excluding host `node_modules`, `gen/`, dumps, and secrets): Node 22 emits OpenAPI, Go builds the binary, runtime is `distroless/static-debian12:nonroot` (`ENTRYPOINT ["/verdict"]`; compose `command` is args-only such as `["-bootstrap-roles"]`; `-healthcheck` probes local `/healthz`)
 - `compose.yml` is the local developer stack: `postgres:16-alpine`, `-bootstrap-roles`, and `VERDICT_OPERATOR_KEY` with host-published ports
-- `deploy/` is the generic single-node production template: internal Postgres + Verdict (image from GHCR), Caddy reverse proxy with `{$API_DOMAIN}`, `.env.example`, `postgres-init.sh` (first-boot roles/`pg_trgm`), `backup.sh`, and `smoke.sh`
-- `.github/workflows/release-image.yml` builds and pushes `ghcr.io/<owner>/<repo>` on `main` (`main`, `sha-<short>`), `v*` tags (`vX.Y.Z`, `latest`), and `workflow_dispatch`
+- `deploy/` is the generic single-node production template: internal Postgres + Verdict (default image `ghcr.io/<owner>/<repo>:main`), Caddy reverse proxy with `{$API_DOMAIN}`, `.env.example`, `postgres-init.sh` (first-boot roles/`pg_trgm`), `backup.sh` (preserves ownership/ACL; parses needed Compose `.env` keys without sourcing), `smoke.sh`, and `deploy/README.md` (GHCR auth / private package notes)
+- `.github/workflows/release-image.yml` builds and pushes `ghcr.io/<owner>/<repo>` on `main` (`main`, `sha-<short>`), stable `v*` tags (`vX.Y.Z` plus `latest`; prerelease tags with `-` do not move `latest`), and `workflow_dispatch` (always emits a branch/sha tag)
 
 ## CI baseline
 
