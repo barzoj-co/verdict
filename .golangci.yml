@@ -13,13 +13,12 @@ linters:
     - unused
     - misspell
     - unconvert
+  exclusions:
+    paths:
+      - gen
+      - api/node_modules
+      - node_modules
 
 formatters:
   enable:
     - gofmt
-
-issues:
-  exclude-dirs:
-    - gen
-    - api/node_modules
-    - node_modules
