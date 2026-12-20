@@ -15,6 +15,8 @@ import (
 )
 
 func TestInvalidCursorsAndProblemDetail(t *testing.T) {
+	// TC-TMS-58 — uniform ProblemDetails + cursor 400s (REQ-API-002).
+	declareAutomationKey(t, "e2e.api.error_shape_and_cursor")
 	mux := catalogMux(t)
 	admin := provisionTenant(t, mux, "page-"+uuid.NewString()[:8])
 	rwTok := createToken(t, mux, admin.Secret, map[string]any{

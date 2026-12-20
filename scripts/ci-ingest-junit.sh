@@ -72,10 +72,13 @@ if [[ "$CURL_EXIT" -ne 0 ]]; then
   exit 0
 fi
 
-python3 - "$HTTP_CODE" "$TMP_RESP" <<'PY'
+INGEST_OUT="${VERDICT_INGEST_OUT:-verdict-ingest.json}"
+
+python3 - "$HTTP_CODE" "$TMP_RESP" "$INGEST_OUT" <<'PY'
 import json, sys
 code = sys.argv[1]
 path = sys.argv[2]
+out_path = sys.argv[3]
 try:
     with open(path, "r", encoding="utf-8") as f:
         raw = f.read().strip()
@@ -83,6 +86,8 @@ except OSError:
     raw = ""
 matched = unmapped = unchanged = warnings = errors = 0
 finished = False
+run_id = ""
+data = {}
 try:
     data = json.loads(raw) if raw else {}
     matched = int(data.get("matched_count") or 0)
@@ -91,7 +96,28 @@ try:
     warnings = len(data.get("warnings") or [])
     errors = len(data.get("errors") or [])
     finished = bool(data.get("finished"))
+    if data.get("run_id") is not None:
+        run_id = str(data.get("run_id"))
 except Exception:
+    data = {}
+# Persist a minimal, URL-free summary for the PR comment helper.
+summary = {
+    "run_id": run_id or None,
+    "matched_count": matched,
+    "unmapped_count": unmapped,
+    "unchanged_count": unchanged,
+    "finished": finished,
+    "http_status": int(code) if str(code).isdigit() else code,
+}
+# Keep warnings/errors codes only (messages may be long; never copy request URLs).
+if isinstance(data.get("warnings"), list):
+    summary["warning_count"] = len(data["warnings"])
+if isinstance(data.get("errors"), list):
+    summary["error_count"] = len(data["errors"])
+try:
+    with open(out_path, "w", encoding="utf-8") as out:
+        json.dump(summary, out, ensure_ascii=False)
+except OSError:
     pass
 print(
     f"verdict ingest: http={code} matched={matched} unmapped={unmapped} "

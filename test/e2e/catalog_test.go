@@ -718,44 +718,68 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		}
 
 		const n = 20
-		codes := make([]string, n)
-		errs := make([]error, n)
+		type createResult struct {
+			code   string
+			status int
+			body   []byte
+			err    error
+		}
+		payloads := make([][]byte, n)
+		for i := 0; i < n; i++ {
+			b, err := json.Marshal(map[string]any{"title": fmt.Sprintf("concurrent-%d", i)})
+			if err != nil {
+				t.Fatalf("concurrent marshal %d: %v", i, err)
+			}
+			payloads[i] = b
+		}
+		createResults := make([]createResult, n)
 		var wg sync.WaitGroup
 		wg.Add(n)
 		for i := 0; i < n; i++ {
 			i := i
 			go func() {
 				defer wg.Done()
-				rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
-					"title": fmt.Sprintf("concurrent-%d", i),
-				})
-				if rec.Code != http.StatusCreated {
-					errs[i] = fmt.Errorf("status %d: %s", rec.Code, rec.Body.String())
+				req, err := http.NewRequest(http.MethodPost, "/v1/projects/TMS/test-cases", bytes.NewReader(payloads[i]))
+				if err != nil {
+					createResults[i] = createResult{err: err}
 					return
 				}
+				req.Header.Set("Authorization", "Bearer "+rwTok.Secret)
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
 				var b struct {
 					Code string `json:"code"`
 				}
-				if err := json.NewDecoder(rec.Body).Decode(&b); err != nil {
-					errs[i] = err
-					return
+				if rec.Code == http.StatusCreated {
+					if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+						createResults[i] = createResult{status: rec.Code, body: append([]byte(nil), rec.Body.Bytes()...), err: err}
+						return
+					}
 				}
-				codes[i] = b.Code
+				createResults[i] = createResult{
+					code:   b.Code,
+					status: rec.Code,
+					body:   append([]byte(nil), rec.Body.Bytes()...),
+				}
 			}()
 		}
 		wg.Wait()
 		seen := map[string]struct{}{}
-		for i, c := range codes {
-			if errs[i] != nil {
-				t.Fatalf("concurrent create %d: %v", i, errs[i])
+		for i, r := range createResults {
+			if r.err != nil {
+				t.Fatalf("concurrent create %d: %v", i, r.err)
 			}
-			if c == "" {
+			if r.status != http.StatusCreated {
+				t.Fatalf("concurrent create %d: status %d: %s", i, r.status, r.body)
+			}
+			if r.code == "" {
 				t.Fatalf("empty code at %d", i)
 			}
-			if _, ok := seen[c]; ok {
-				t.Fatalf("duplicate code %s", c)
+			if _, ok := seen[r.code]; ok {
+				t.Fatalf("duplicate code %s", r.code)
 			}
-			seen[c] = struct{}{}
+			seen[r.code] = struct{}{}
 		}
 	})
 }

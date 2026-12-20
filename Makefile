@@ -3,7 +3,7 @@
 GO ?= go
 export PATH := /usr/local/go/bin:$(HOME)/go/bin:$(PATH)
 
-.PHONY: generate build test test-e2e lint check vet coverage clean junitconv fmtcheck
+.PHONY: generate build test test-e2e lint check vet coverage clean junitconv cisummary fmtcheck
 
 generate:
 	@mkdir -p gen/openapi gen/go/publicapi gen/go/operatorapi
@@ -14,9 +14,13 @@ generate:
 build: generate
 	$(GO) build -o bin/verdict ./cmd/verdict
 	$(GO) build -o bin/junitconv ./cmd/junitconv
+	$(GO) build -o bin/cisummary ./cmd/cisummary
 
 junitconv:
 	$(GO) build -o bin/junitconv ./cmd/junitconv
+
+cisummary:
+	$(GO) build -o bin/cisummary ./cmd/cisummary
 
 # Fail when any tracked *.go file is not gofmt-clean (gen/ is gitignored).
 fmtcheck:
@@ -47,4 +51,5 @@ lint: generate
 check: generate fmtcheck vet test lint
 
 clean:
-	rm -rf gen bin coverage.out coverage.html junit.xml e2e-junit.xml e2e-gotest.jsonl
+	rm -rf gen bin coverage.out coverage.html junit.xml e2e-junit.xml e2e-gotest.jsonl \
+		verdict-ingest.json verdict-pr-summary.md
