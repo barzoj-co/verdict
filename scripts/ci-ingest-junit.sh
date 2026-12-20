@@ -27,8 +27,7 @@ URL="${BASE}/v1/projects/${PROJECT_KEY}/ingests?non_fatal=true"
 
 TMP_BODY="$(mktemp)"
 TMP_RESP="$(mktemp)"
-TMP_HDR="$(mktemp)"
-cleanup() { rm -f "$TMP_BODY" "$TMP_RESP" "$TMP_HDR"; }
+cleanup() { rm -f "$TMP_BODY" "$TMP_RESP"; }
 trap cleanup EXIT
 
 # Build JSON body without embedding secrets; use a file to avoid ARG_MAX.
@@ -57,7 +56,7 @@ PY
 # Never print curl transport errors (they include the target host/URL).
 set +e
 HTTP_CODE="$(
-  curl -sS -o "$TMP_RESP" -D "$TMP_HDR" -w "%{http_code}" \
+  curl -sS -o "$TMP_RESP" -w "%{http_code}" \
     -X POST \
     -H "Authorization: Bearer ${VERDICT_CI_TOKEN}" \
     -H "Content-Type: application/json" \

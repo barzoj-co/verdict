@@ -295,12 +295,108 @@ func TestConvertRacePassEventIsFailure(t *testing.T) {
 
 func TestPrintOutputs(t *testing.T) {
 	t.Parallel()
-	input := `{"Action":"output","Package":"p","Test":"TestA","Output":"boom\n"}` + "\n"
+	input := strings.Join([]string{
+		`{"Action":"output","Package":"p","Test":"TestA","Output":"boom\n"}`,
+		`{"Action":"build-output","Package":"p","Output":"undefined: MissingSymbol\n"}`,
+	}, "\n") + "\n"
 	var buf bytes.Buffer
 	if err := PrintOutputs(strings.NewReader(input), &buf); err != nil {
 		t.Fatal(err)
 	}
-	if buf.String() != "boom\n" {
-		t.Fatalf("got %q", buf.String())
+	got := buf.String()
+	if !strings.Contains(got, "boom\n") {
+		t.Fatalf("missing output: %q", got)
+	}
+	if !strings.Contains(got, "undefined: MissingSymbol\n") {
+		t.Fatalf("missing build-output: %q", got)
+	}
+}
+
+func TestConvertEmptyStreamTestExitZero(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	if err := ConvertWithOptions(strings.NewReader(""), &buf, Options{TestExit: 0}); err != nil {
+		t.Fatal(err)
+	}
+	xmlOut := buf.String()
+	if !strings.Contains(xmlOut, `tests="0"`) || !strings.Contains(xmlOut, `failures="0"`) {
+		t.Fatalf("empty stream with testExit=0 must be green empty:\n%s", xmlOut)
+	}
+	if strings.Contains(xmlOut, TestRunnerFailureKey) {
+		t.Fatalf("must not invent runner failure when exit is 0:\n%s", xmlOut)
+	}
+}
+
+func TestConvertEmptyStreamTestExitNonZero(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	opts := Options{TestExit: 2, Stderr: "fatal: tool crashed before emitting events\n"}
+	if err := ConvertWithOptions(strings.NewReader(""), &buf, opts); err != nil {
+		t.Fatal(err)
+	}
+	xmlOut := buf.String()
+	if !strings.Contains(xmlOut, `name="e2e.ci.test_runner_failure"`) {
+		t.Fatalf("missing synthetic runner failure:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, `failures="1"`) {
+		t.Fatalf("expected failures=1:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, "go test exited with code 2") {
+		t.Fatalf("expected exit message:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, "tool crashed before emitting events") {
+		t.Fatalf("expected stderr tail in failure body:\n%s", xmlOut)
+	}
+	parsed, err := ingest.ParseJUnit(buf.Bytes(), ingest.KeyRuleName)
+	if err != nil {
+		t.Fatalf("ParseJUnit: %v\nxml:\n%s", err, xmlOut)
+	}
+	if len(parsed.Entries) != 1 || parsed.Entries[0].Status != "failed" {
+		t.Fatalf("ingest runner failure: %+v", parsed.Entries)
+	}
+	if parsed.Entries[0].AutomationKey != TestRunnerFailureKey {
+		t.Fatalf("automation key: %q", parsed.Entries[0].AutomationKey)
+	}
+}
+
+func TestConvertMalformedLinesDoNotHideRealFailure(t *testing.T) {
+	t.Parallel()
+
+	input := strings.Join([]string{
+		`not json at all`,
+		`{"Action":"run","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestReal"}`,
+		`{{{{broken`,
+		`{"Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestReal","Output":"    real_test.go:10: verdict:automation_key=e2e.ci.real_failure\n"}`,
+		`{"Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestReal","Output":"--- FAIL: TestReal (0.01s)\n"}`,
+		`garbage line before fail event`,
+		`{"Action":"fail","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestReal","Elapsed":0.01}`,
+		`{"Action":"fail","Package":"github.com/barzoj-co/verdict/test/e2e","Elapsed":0.02}`,
+	}, "\n") + "\n"
+
+	var buf bytes.Buffer
+	if err := ConvertWithOptions(strings.NewReader(input), &buf, Options{TestExit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	xmlOut := buf.String()
+	if !strings.Contains(xmlOut, `name="e2e.ci.real_failure"`) {
+		t.Fatalf("malformed lines must not hide real failure:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, "<failure") {
+		t.Fatalf("expected failure element:\n%s", xmlOut)
+	}
+	if strings.Contains(xmlOut, TestRunnerFailureKey) {
+		t.Fatalf("real failure already present; must not also invent runner failure:\n%s", xmlOut)
+	}
+	parsed, err := ingest.ParseJUnit(buf.Bytes(), ingest.KeyRuleName)
+	if err != nil {
+		t.Fatalf("ParseJUnit: %v\nxml:\n%s", err, xmlOut)
+	}
+	if len(parsed.Entries) != 1 || parsed.Entries[0].Status != "failed" {
+		t.Fatalf("ingest real failure: %+v", parsed.Entries)
+	}
+	if parsed.Entries[0].AutomationKey != "e2e.ci.real_failure" {
+		t.Fatalf("automation key: %q", parsed.Entries[0].AutomationKey)
 	}
 }

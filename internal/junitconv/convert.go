@@ -15,12 +15,24 @@ import (
 
 const dataRaceMarker = "DATA RACE"
 
-// Synthetic automation_key values for package-level go test failures that
+// Synthetic automation_key values for package/tool-level go test failures that
 // otherwise produce an empty (all-green) JUnit document.
 const (
-	PackageFailureKey = "e2e.ci.package_failure"
-	BuildFailureKey   = "e2e.ci.build_failure"
+	PackageFailureKey    = "e2e.ci.package_failure"
+	BuildFailureKey      = "e2e.ci.build_failure"
+	TestRunnerFailureKey = "e2e.ci.test_runner_failure"
+	syntheticSuiteName   = "e2e.ci"
+	stderrTailLimit      = 4096
 )
+
+// Options controls ConvertWithOptions behavior beyond the NDJSON stream.
+type Options struct {
+	// TestExit is the go test process exit code. When non-zero and the parsed
+	// report has no failures/errors, a synthetic failure testcase is emitted.
+	TestExit int
+	// Stderr is optional go test stderr text included in the synthetic failure.
+	Stderr string
+}
 
 // Event is one line from `go test -json`.
 type Event struct {
@@ -94,6 +106,11 @@ type Skipped struct {
 
 // Convert reads a go test -json NDJSON stream and writes JUnit XML.
 func Convert(r io.Reader, w io.Writer) error {
+	return ConvertWithOptions(r, w, Options{})
+}
+
+// ConvertWithOptions is Convert with Options (e.g. go test exit code).
+func ConvertWithOptions(r io.Reader, w io.Writer, opts Options) error {
 	nodes := map[string]*testNode{}
 	parents := map[string]struct{}{}
 	pkgEvents := map[string]*pkgEvent{}
@@ -220,6 +237,20 @@ func Convert(r io.Reader, w io.Writer) error {
 		pkgElapsed[pe.pkg] += pe.elapsed
 	}
 
+	if opts.TestExit != 0 && !anyFailuresOrErrors(byPkg) {
+		msg := fmt.Sprintf("go test exited with code %d", opts.TestExit)
+		body := msg
+		if tail := stderrTail(opts.Stderr); tail != "" {
+			body = msg + "\n\n" + tail
+		}
+		byPkg[syntheticSuiteName] = append(byPkg[syntheticSuiteName], Case{
+			Classname: "ci",
+			Name:      TestRunnerFailureKey,
+			Time:      "0.000",
+			Failure:   &Failure{Message: msg, Body: body},
+		})
+	}
+
 	pkgs := make([]string, 0, len(byPkg))
 	for p := range byPkg {
 		pkgs = append(pkgs, p)
@@ -295,6 +326,26 @@ func packageHasFailure(cases []Case) bool {
 	return false
 }
 
+func anyFailuresOrErrors(byPkg map[string][]Case) bool {
+	for _, cases := range byPkg {
+		if packageHasFailure(cases) {
+			return true
+		}
+	}
+	return false
+}
+
+func stderrTail(stderr string) string {
+	stderr = strings.TrimSpace(stderr)
+	if stderr == "" {
+		return ""
+	}
+	if len(stderr) <= stderrTailLimit {
+		return stderr
+	}
+	return stderr[len(stderr)-stderrTailLimit:]
+}
+
 func ancestorDeclared(nodes map[string]*testNode, pkg, testName string) bool {
 	name := testName
 	for {
@@ -358,7 +409,7 @@ func PrintOutputs(r io.Reader, w io.Writer) error {
 			}
 			continue
 		}
-		if ev.Action == "output" && ev.Output != "" {
+		if (ev.Action == "output" || ev.Action == "build-output") && ev.Output != "" {
 			if _, err := io.WriteString(w, ev.Output); err != nil {
 				return err
 			}
