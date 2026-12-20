@@ -170,8 +170,8 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-50_substring_prefix_anti_collision", func(t *testing.T) {
-		// REQ-SRCH-003 is covered by catalog case TC-TMS-49 (partial key / substring).
-		declareAutomationKey(t, "e2e.search.mixed_en_ru_issue_key_partial_key")
+		// REQ-SRCH-003 is covered by catalog case TC-TMS-49 (partial key / substring);
+		// declareAutomationKey for that key lives only on TC-TMS-49_simple_tokenization.
 		frag := searchCases(t, mux, roTok.Secret, url.Values{"q": {"onboarding_ste"}})
 		if !containsCode(frag, titleCase.Code) {
 			t.Fatalf("onboarding_ste missed: %v", codes(frag))

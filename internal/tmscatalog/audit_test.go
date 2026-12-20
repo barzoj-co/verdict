@@ -33,6 +33,9 @@ func TestE2EDeclaresEveryActiveCatalogKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
+	if len(declared) != 70 {
+		t.Fatalf("declared call sites %d; want exactly 70 (strict 1:1 with Active)", len(declared))
+	}
 	r := tmscatalog.AuditDeclarations(declared)
 	if !r.OK() {
 		t.Fatal(r.Error())
@@ -117,6 +120,68 @@ func TestX(t *testing.T) {
 	}
 	if len(keys) != 1 || keys[0] != "e2e.model.full_crud_via_api_only" {
 		t.Fatalf("keys=%v; want only the live call", keys)
+	}
+}
+
+func TestCollectDeclaredKeysDuplicateFeedsAudit(t *testing.T) {
+	dir := t.TempDir()
+	const dupKey = "e2e.api.duplicate_declared_key"
+	src := `package e2e_test
+
+import "testing"
+
+func TestA(t *testing.T) {
+	declareAutomationKey(t, "` + dupKey + `")
+}
+
+func TestB(t *testing.T) {
+	declareAutomationKey(t, "` + dupKey + `")
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "dup_a_test.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Second file with the same key to prove cross-file duplicates are preserved.
+	src2 := `package e2e_test
+
+import "testing"
+
+func TestC(t *testing.T) {
+	declareAutomationKey(t, "e2e.api.other_orphan_key")
+	declareAutomationKey(t, "` + dupKey + `")
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "dup_b_test.go"), []byte(src2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	keys, err := tmscatalog.CollectDeclaredKeys(dir)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	dupCount := 0
+	for _, k := range keys {
+		if k == dupKey {
+			dupCount++
+		}
+	}
+	if dupCount < 2 {
+		t.Fatalf("CollectDeclaredKeys must preserve duplicate call sites; got keys=%v", keys)
+	}
+
+	r := tmscatalog.AuditDeclarations(keys)
+	if r.OK() {
+		t.Fatal("expected audit failure for duplicate declared keys")
+	}
+	found := false
+	for _, k := range r.DuplicateDeclaredKeys {
+		if k == dupKey {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("DuplicateDeclaredKeys missing %q: %+v", dupKey, r.DuplicateDeclaredKeys)
 	}
 }
 

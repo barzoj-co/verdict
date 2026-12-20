@@ -89,7 +89,8 @@ func AuditActive() AuditResult {
 
 // CollectDeclaredKeys walks Go sources under dir for declareAutomationKey call
 // expressions via go/parser + go/ast. Comments and non-call string literals never
-// satisfy the gate. Returns unique keys sorted ascending.
+// satisfy the gate. Returns every call-site literal (duplicates preserved), sorted
+// stably ascending, so AuditDeclarations can report DuplicateDeclaredKeys.
 func CollectDeclaredKeys(dir string) ([]string, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -98,7 +99,6 @@ func CollectDeclaredKeys(dir string) ([]string, error) {
 	defer root.Close() //nolint:errcheck
 
 	fset := token.NewFileSet()
-	seen := map[string]struct{}{}
 	var keys []string
 	walkErr := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -138,10 +138,6 @@ func CollectDeclaredKeys(dir string) ([]string, error) {
 			if unquoteErr != nil || key == "" {
 				return true
 			}
-			if _, ok := seen[key]; ok {
-				return true
-			}
-			seen[key] = struct{}{}
 			keys = append(keys, key)
 			return true
 		})

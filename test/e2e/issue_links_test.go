@@ -207,8 +207,8 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-27_mn_links_idempotent_soft_unlink", func(t *testing.T) {
-		// Catalog TC-TMS-26 covers multi-provider / cross-project linking (not coverage).
-		declareAutomationKey(t, "e2e.issue.link_multi_provider_cross_project")
+		// Catalog TC-TMS-26 covers multi-provider / cross-project linking (not coverage);
+		// declareAutomationKey for that key lives only on TC-TMS-26_generic_link_model_and_validation.
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
 			"provider": "github", "issue_key": "acme-co/core#42",
 		})
@@ -452,7 +452,8 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 	})
 
 	t.Run("TC-TMS-29_adapters_scopes_isolation", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.issue.unverified_without_adapter")
+		// e2e.issue.unverified_without_adapter is declared only on
+		// TC-TMS-26_generic_link_model_and_validation (unknown provider → unverified).
 		declareAutomationKey(t, "e2e.issue.no_tracker_writeback")
 		verified := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
 			"provider": "jira", "issue_key": "OK-1",
