@@ -237,18 +237,12 @@ func (s *Store) CreateToken(ctx context.Context, tenantID uuid.UUID, in CreateTo
 		if err != nil {
 			return err
 		}
-		details, _ := json.Marshal(map[string]any{
+		return insertAudit(ctx, tx, tenantID, actor, actorType, "token.create", "api_token", out.ID.String(), map[string]any{
 			"name":        in.Name,
 			"scopes":      in.Scopes,
 			"actor_type":  in.ActorType,
 			"project_ids": in.ProjectIDs,
 		})
-		_, err = tx.Exec(ctx, `
-			INSERT INTO audit_log (tenant_id, actor, actor_type, action, entity_type, entity_id, details)
-			VALUES ($1, $2, $3, 'token.create', 'api_token', $4, $5::jsonb)`,
-			tenantID, actor, actorType, out.ID.String(), string(details),
-		)
-		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("postgres: create token: %w", err)
@@ -311,13 +305,9 @@ func (s *Store) RevokeToken(ctx context.Context, tenantID, tokenID uuid.UUID, ac
 			// Already revoked: treat as success (idempotent) without duplicate audit.
 			return nil
 		}
-		details, _ := json.Marshal(map[string]any{"revoked_by": actor})
-		_, err = tx.Exec(ctx, `
-			INSERT INTO audit_log (tenant_id, actor, actor_type, action, entity_type, entity_id, details)
-			VALUES ($1, $2, $3, 'token.revoke', 'api_token', $4, $5::jsonb)`,
-			tenantID, actor, actorType, tokenID.String(), string(details),
-		)
-		return err
+		return insertAudit(ctx, tx, tenantID, actor, actorType, "token.revoke", "api_token", tokenID.String(), map[string]any{
+			"revoked_by": actor,
+		})
 	})
 	if errors.Is(err, ErrNotFound) {
 		return ErrNotFound

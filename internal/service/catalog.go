@@ -377,7 +377,7 @@ type CreateTestCaseInput struct {
 	SuiteRef       *string
 	Description    *string
 	Preconditions  *string
-	Steps          []postgres.TestStep
+	Steps          []TestStep
 	ExpectedResult *string
 	Priority       *string
 	Status         *string
@@ -434,7 +434,7 @@ func (s *CatalogService) CreateTestCase(ctx context.Context, p *auth.Principal, 
 	tags := normalizeTags(in.Tags)
 	steps := in.Steps
 	if steps == nil {
-		steps = []postgres.TestStep{}
+		steps = []TestStep{}
 	}
 	out, err := s.Store.CreateTestCase(ctx, p.TenantID, postgres.CreateTestCaseInput{
 		ProjectID: proj.ID, SuiteID: suiteID, Title: title, Description: desc, Preconditions: pre,
@@ -445,7 +445,7 @@ func (s *CatalogService) CreateTestCase(ctx context.Context, p *auth.Principal, 
 }
 
 // ListTestCases lists cases with filters.
-func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, projectKey string, params postgres.ListTestCasesParams, suiteRef *string) ([]postgres.TestCase, string, error) {
+func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, projectKey string, params ListTestCasesParams, suiteRef *string) ([]TestCase, string, error) {
 	if err := requireCatalogRead(p); err != nil {
 		return nil, "", err
 	}
@@ -521,7 +521,7 @@ type UpdateTestCaseInput struct {
 	SuiteRef       *string
 	Description    *string
 	Preconditions  *string
-	Steps          *[]postgres.TestStep
+	Steps          *[]TestStep
 	ExpectedResult *string
 	Priority       *string
 	Status         *string

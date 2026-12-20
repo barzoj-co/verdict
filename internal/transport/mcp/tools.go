@@ -9,7 +9,6 @@ import (
 	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
 // ToolNames is the canonical set of MCP tools (REQ-MCP-002).
@@ -255,7 +254,7 @@ func (s *toolServer) getTestCaseHistory(ctx context.Context, _ *mcp.CallToolRequ
 	if s.deps.Runs == nil {
 		return toolError("Forbidden"), nil, nil
 	}
-	items, err := s.deps.Runs.ListCaseHistory(ctx, p, in.CaseRef, postgres.ListCaseHistoryParams{
+	items, err := s.deps.Runs.ListCaseHistory(ctx, p, in.CaseRef, service.ListCaseHistoryParams{
 		Branch: in.Branch,
 		Limit:  in.Limit,
 	})
@@ -288,7 +287,7 @@ func (s *toolServer) listUnmappedResults(ctx context.Context, _ *mcp.CallToolReq
 	if err != nil {
 		return toolError("Bad Request"), nil, nil
 	}
-	items, next, err := s.deps.Runs.ListUnmappedResults(ctx, p, runID, postgres.ListUnmappedResultsParams{
+	items, next, err := s.deps.Runs.ListUnmappedResults(ctx, p, runID, service.ListUnmappedResultsParams{
 		IncludeSuperseded: in.IncludeSuperseded,
 		Limit:             in.Limit,
 		Cursor:            in.Cursor,
@@ -322,7 +321,7 @@ func (s *toolServer) getFlakyTests(ctx context.Context, _ *mcp.CallToolRequest, 
 	if s.deps.Runs == nil {
 		return toolError("Forbidden"), nil, nil
 	}
-	items, err := s.deps.Runs.ListFlakyTests(ctx, p, in.ProjectKey, postgres.ListFlakyTestsParams{
+	items, err := s.deps.Runs.ListFlakyTests(ctx, p, in.ProjectKey, service.ListFlakyTestsParams{
 		Branch: in.Branch,
 		Window: in.Window,
 		Limit:  in.Limit,
@@ -376,9 +375,9 @@ func (s *toolServer) createTestCase(ctx context.Context, _ *mcp.CallToolRequest,
 		Tags:           append([]string(nil), in.Tags...),
 	}
 	if len(in.Steps) > 0 {
-		steps := make([]postgres.TestStep, 0, len(in.Steps))
+		steps := make([]service.TestStep, 0, len(in.Steps))
 		for _, st := range in.Steps {
-			steps = append(steps, postgres.TestStep{Action: st.Action, Expected: st.Expected})
+			steps = append(steps, service.TestStep{Action: st.Action, Expected: st.Expected})
 		}
 		svcIn.Steps = steps
 	}
@@ -427,9 +426,9 @@ func (s *toolServer) updateTestCase(ctx context.Context, _ *mcp.CallToolRequest,
 		Tags:           in.Tags,
 	}
 	if in.Steps != nil {
-		steps := make([]postgres.TestStep, 0, len(*in.Steps))
+		steps := make([]service.TestStep, 0, len(*in.Steps))
 		for _, st := range *in.Steps {
-			steps = append(steps, postgres.TestStep{Action: st.Action, Expected: st.Expected})
+			steps = append(steps, service.TestStep{Action: st.Action, Expected: st.Expected})
 		}
 		svcIn.Steps = &steps
 	}

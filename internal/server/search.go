@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/apiencode"
@@ -53,19 +52,20 @@ func (a *PublicAPI) SearchTestCases(ctx context.Context, request publicapi.Searc
 	}
 
 	items, next, err := a.Search.SearchTestCases(ctx, p, in)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.SearchTestCases401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.SearchTestCases403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.SearchTestCases400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.SearchTestCases404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.SearchTestCases401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.SearchTestCases403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.SearchTestCases400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.SearchTestCases404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 
@@ -105,19 +105,20 @@ func (a *PublicAPI) SearchSuites(ctx context.Context, request publicapi.SearchSu
 	}
 
 	items, next, err := a.Search.SearchSuites(ctx, p, in)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.SearchSuites401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.SearchSuites403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.SearchSuites400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.SearchSuites404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.SearchSuites401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.SearchSuites403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.SearchSuites400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.SearchSuites404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 

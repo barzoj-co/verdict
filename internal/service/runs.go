@@ -16,20 +16,20 @@ import (
 type RunStore interface {
 	GetProjectByKey(ctx context.Context, tenantID uuid.UUID, key string, includeDeleted bool) (*postgres.Project, error)
 	ResolveSuiteRef(ctx context.Context, tenantID uuid.UUID, projectID *uuid.UUID, ref string, includeDeleted bool) (*postgres.TestSuite, error)
-	CreateTestRun(ctx context.Context, tenantID uuid.UUID, in postgres.CreateTestRunInput, actor, actorType string) (*postgres.TestRun, error)
-	GetTestRun(ctx context.Context, tenantID, runID uuid.UUID) (*postgres.TestRun, error)
-	ListTestRuns(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListTestRunsParams) ([]postgres.TestRun, string, error)
-	FinishTestRun(ctx context.Context, tenantID, runID uuid.UUID, actor, actorType string) (*postgres.TestRun, error)
-	SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID, items []postgres.SubmitTestResultInput) ([]postgres.TestResult, error)
-	ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListTestResultsParams) ([]postgres.TestResult, string, error)
+	CreateTestRun(ctx context.Context, tenantID uuid.UUID, in postgres.CreateTestRunInput, actor, actorType string) (*TestRun, error)
+	GetTestRun(ctx context.Context, tenantID, runID uuid.UUID) (*TestRun, error)
+	ListTestRuns(ctx context.Context, tenantID, projectID uuid.UUID, p ListTestRunsParams) ([]TestRun, string, error)
+	FinishTestRun(ctx context.Context, tenantID, runID uuid.UUID, actor, actorType string) (*TestRun, error)
+	SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID, items []postgres.SubmitTestResultInput) ([]TestResult, error)
+	ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, p ListTestResultsParams) ([]TestResult, string, error)
 	IngestReport(ctx context.Context, tenantID uuid.UUID, in postgres.IngestReportInput) (*postgres.IngestReportResult, error)
-	CreateTestRunAndIngestReport(ctx context.Context, tenantID uuid.UUID, runIn postgres.CreateTestRunInput, ingestIn postgres.IngestReportInput, actor, actorType string) (*postgres.TestRun, *postgres.IngestReportResult, error)
-	ListUnmappedResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error)
+	CreateTestRunAndIngestReport(ctx context.Context, tenantID uuid.UUID, runIn postgres.CreateTestRunInput, ingestIn postgres.IngestReportInput, actor, actorType string) (*TestRun, *postgres.IngestReportResult, error)
+	ListUnmappedResults(ctx context.Context, tenantID, runID uuid.UUID, p ListUnmappedResultsParams) ([]UnmappedResult, string, error)
 	GetProjectByID(ctx context.Context, tenantID, projectID uuid.UUID, includeDeleted bool) (*postgres.Project, error)
 	GetTestCaseByRef(ctx context.Context, tenantID uuid.UUID, ref string, includeDeleted bool) (*postgres.TestCase, error)
-	ListCaseHistory(ctx context.Context, tenantID, caseID uuid.UUID, p postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error)
-	ListFailingTests(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error)
-	ListFlakyTests(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error)
+	ListCaseHistory(ctx context.Context, tenantID, caseID uuid.UUID, p ListCaseHistoryParams) ([]CaseHistoryEntry, error)
+	ListFailingTests(ctx context.Context, tenantID, projectID uuid.UUID, p ListFailingTestsParams) ([]FailingTestCase, error)
+	ListFlakyTests(ctx context.Context, tenantID, projectID uuid.UUID, p ListFlakyTestsParams) ([]FlakyTestCase, error)
 }
 
 // RunService implements unified test runs and results (REQ-RUN-001..007).
@@ -108,7 +108,7 @@ func trimOpt(s *string) *string {
 }
 
 // CreateTestRun creates a run and freezes its expected case set.
-func (s *RunService) CreateTestRun(ctx context.Context, p *auth.Principal, projectKey string, in CreateTestRunInput) (*postgres.TestRun, error) {
+func (s *RunService) CreateTestRun(ctx context.Context, p *auth.Principal, projectKey string, in CreateTestRunInput) (*TestRun, error) {
 	if err := requireRunWrite(p); err != nil {
 		return nil, err
 	}
@@ -211,7 +211,7 @@ func (s *RunService) CreateTestRun(ctx context.Context, p *auth.Principal, proje
 }
 
 // GetTestRun returns a run with summary counts.
-func (s *RunService) GetTestRun(ctx context.Context, p *auth.Principal, runID uuid.UUID) (*postgres.TestRun, error) {
+func (s *RunService) GetTestRun(ctx context.Context, p *auth.Principal, runID uuid.UUID) (*TestRun, error) {
 	if err := requireRunRead(p); err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (s *RunService) GetTestRun(ctx context.Context, p *auth.Principal, runID uu
 }
 
 // ListTestRuns lists runs for a project.
-func (s *RunService) ListTestRuns(ctx context.Context, p *auth.Principal, projectKey string, params postgres.ListTestRunsParams) ([]postgres.TestRun, string, error) {
+func (s *RunService) ListTestRuns(ctx context.Context, p *auth.Principal, projectKey string, params ListTestRunsParams) ([]TestRun, string, error) {
 	if err := requireRunRead(p); err != nil {
 		return nil, "", err
 	}
@@ -242,7 +242,7 @@ func (s *RunService) ListTestRuns(ctx context.Context, p *auth.Principal, projec
 }
 
 // FinishTestRun marks a run finished.
-func (s *RunService) FinishTestRun(ctx context.Context, p *auth.Principal, runID uuid.UUID) (*postgres.TestRun, error) {
+func (s *RunService) FinishTestRun(ctx context.Context, p *auth.Principal, runID uuid.UUID) (*TestRun, error) {
 	if err := requireRunWrite(p); err != nil {
 		return nil, err
 	}
@@ -264,7 +264,7 @@ func (s *RunService) FinishTestRun(ctx context.Context, p *auth.Principal, runID
 }
 
 // SubmitResults submits one or more results atomically.
-func (s *RunService) SubmitResults(ctx context.Context, p *auth.Principal, runID uuid.UUID, items []SubmitResultInput) ([]postgres.TestResult, error) {
+func (s *RunService) SubmitResults(ctx context.Context, p *auth.Principal, runID uuid.UUID, items []SubmitResultInput) ([]TestResult, error) {
 	if err := requireRunWrite(p); err != nil {
 		return nil, err
 	}
@@ -322,7 +322,7 @@ func (s *RunService) SubmitResults(ctx context.Context, p *auth.Principal, runID
 }
 
 // ListTestResults lists results for a run.
-func (s *RunService) ListTestResults(ctx context.Context, p *auth.Principal, runID uuid.UUID, params postgres.ListTestResultsParams) ([]postgres.TestResult, string, error) {
+func (s *RunService) ListTestResults(ctx context.Context, p *auth.Principal, runID uuid.UUID, params ListTestResultsParams) ([]TestResult, string, error) {
 	if err := requireRunRead(p); err != nil {
 		return nil, "", err
 	}
@@ -338,7 +338,7 @@ func (s *RunService) ListTestResults(ctx context.Context, p *auth.Principal, run
 }
 
 // ListCaseHistory returns per-case results across runs (REQ-VIS-002).
-func (s *RunService) ListCaseHistory(ctx context.Context, p *auth.Principal, caseRef string, params postgres.ListCaseHistoryParams) ([]postgres.CaseHistoryEntry, error) {
+func (s *RunService) ListCaseHistory(ctx context.Context, p *auth.Principal, caseRef string, params ListCaseHistoryParams) ([]CaseHistoryEntry, error) {
 	if err := requireRunRead(p); err != nil {
 		return nil, err
 	}
@@ -358,7 +358,7 @@ func (s *RunService) ListCaseHistory(ctx context.Context, p *auth.Principal, cas
 }
 
 // ListFailingTests lists cases whose latest result is failed or error (REQ-VIS-003).
-func (s *RunService) ListFailingTests(ctx context.Context, p *auth.Principal, projectKey string, params postgres.ListFailingTestsParams) ([]postgres.FailingTestCase, error) {
+func (s *RunService) ListFailingTests(ctx context.Context, p *auth.Principal, projectKey string, params ListFailingTestsParams) ([]FailingTestCase, error) {
 	if err := requireRunRead(p); err != nil {
 		return nil, err
 	}
@@ -374,7 +374,7 @@ func (s *RunService) ListFailingTests(ctx context.Context, p *auth.Principal, pr
 }
 
 // ListFlakyTests lists cases with both passed and failed/error in a window (REQ-VIS-004).
-func (s *RunService) ListFlakyTests(ctx context.Context, p *auth.Principal, projectKey string, params postgres.ListFlakyTestsParams) ([]postgres.FlakyTestCase, error) {
+func (s *RunService) ListFlakyTests(ctx context.Context, p *auth.Principal, projectKey string, params ListFlakyTestsParams) ([]FlakyTestCase, error) {
 	if err := requireRunRead(p); err != nil {
 		return nil, err
 	}

@@ -2,13 +2,11 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
 // CreateTestCase creates a test case.
@@ -37,9 +35,9 @@ func (a *PublicAPI) CreateTestCase(ctx context.Context, request publicapi.Create
 		in.Status = &s
 	}
 	if request.Body.Steps != nil {
-		steps := make([]postgres.TestStep, 0, len(*request.Body.Steps))
+		steps := make([]service.TestStep, 0, len(*request.Body.Steps))
 		for _, st := range *request.Body.Steps {
-			steps = append(steps, postgres.TestStep{Action: st.Action, Expected: st.Expected})
+			steps = append(steps, service.TestStep{Action: st.Action, Expected: st.Expected})
 		}
 		in.Steps = steps
 	}
@@ -47,22 +45,22 @@ func (a *PublicAPI) CreateTestCase(ctx context.Context, request publicapi.Create
 		in.Tags = append([]string(nil), (*request.Body.Tags)...)
 	}
 	out, err := a.Catalog.CreateTestCase(ctx, p, request.ProjectKey, in)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.CreateTestCase401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.CreateTestCase403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateTestCase400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.CreateTestCase404JSONResponse(problem("Not Found", 404)), nil
-	}
-	if errors.Is(err, service.ErrConflict) {
-		return publicapi.CreateTestCase409JSONResponse(problemDetail("Conflict", 409, err)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.CreateTestCase401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.CreateTestCase403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.CreateTestCase400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.CreateTestCase404JSONResponse(m.Public()), nil
+			case 409:
+				return publicapi.CreateTestCase409JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.CreateTestCase201JSONResponse(apiencode.MapTestCase(*out)), nil
@@ -77,7 +75,7 @@ func (a *PublicAPI) ListTestCases(ctx context.Context, request publicapi.ListTes
 	if a.Catalog == nil {
 		return publicapi.ListTestCases403JSONResponse(problem("Forbidden", 403)), nil
 	}
-	params := postgres.ListTestCasesParams{
+	params := service.ListTestCasesParams{
 		IncludeDescendants: request.Params.IncludeDescendants != nil && *request.Params.IncludeDescendants,
 		IncludeDeleted:     request.Params.IncludeDeleted != nil && *request.Params.IncludeDeleted,
 	}
@@ -97,19 +95,20 @@ func (a *PublicAPI) ListTestCases(ctx context.Context, request publicapi.ListTes
 		params.Cursor = *request.Params.Cursor
 	}
 	items, next, err := a.Catalog.ListTestCases(ctx, p, request.ProjectKey, params, request.Params.SuiteRef)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.ListTestCases401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListTestCases403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.ListTestCases400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.ListTestCases404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.ListTestCases401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.ListTestCases403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.ListTestCases400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.ListTestCases404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonTestCase, 0, len(items))
@@ -134,16 +133,18 @@ func (a *PublicAPI) GetTestCase(ctx context.Context, request publicapi.GetTestCa
 	}
 	includeDeleted := request.Params.IncludeDeleted != nil && *request.Params.IncludeDeleted
 	out, err := a.Catalog.GetTestCase(ctx, p, request.CaseRef, includeDeleted)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.GetTestCase401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.GetTestCase403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.GetTestCase404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.GetTestCase401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.GetTestCase403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.GetTestCase404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.GetTestCase200JSONResponse{
@@ -162,16 +163,18 @@ func (a *PublicAPI) ListTestCaseRevisions(ctx context.Context, request publicapi
 		return publicapi.ListTestCaseRevisions403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	items, err := a.Catalog.ListTestCaseRevisions(ctx, p, request.CaseRef)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.ListTestCaseRevisions401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListTestCaseRevisions403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.ListTestCaseRevisions404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.ListTestCaseRevisions401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.ListTestCaseRevisions403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.ListTestCaseRevisions404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonTestCaseRevision, 0, len(items))
@@ -212,9 +215,9 @@ func (a *PublicAPI) UpdateTestCase(ctx context.Context, request publicapi.Update
 		in.Status = &s
 	}
 	if request.Body.Steps != nil {
-		steps := make([]postgres.TestStep, 0, len(*request.Body.Steps))
+		steps := make([]service.TestStep, 0, len(*request.Body.Steps))
 		for _, st := range *request.Body.Steps {
-			steps = append(steps, postgres.TestStep{Action: st.Action, Expected: st.Expected})
+			steps = append(steps, service.TestStep{Action: st.Action, Expected: st.Expected})
 		}
 		in.Steps = &steps
 	}
@@ -223,25 +226,24 @@ func (a *PublicAPI) UpdateTestCase(ctx context.Context, request publicapi.Update
 		in.Tags = &tags
 	}
 	out, err := a.Catalog.UpdateTestCase(ctx, p, request.CaseRef, in)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.UpdateTestCase401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.UpdateTestCase403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.UpdateTestCase400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.UpdateTestCase404JSONResponse(problem("Not Found", 404)), nil
-	}
-	if errors.Is(err, service.ErrConflict) {
-		return publicapi.UpdateTestCase409JSONResponse(problemDetail("Conflict", 409, err)), nil
-	}
-	if errors.Is(err, service.ErrPrecondition) {
-		return publicapi.UpdateTestCase412JSONResponse(problem("Precondition Failed", 412)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.UpdateTestCase401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.UpdateTestCase403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.UpdateTestCase400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.UpdateTestCase404JSONResponse(m.Public()), nil
+			case 409:
+				return publicapi.UpdateTestCase409JSONResponse(m.Public()), nil
+			case 412:
+				return publicapi.UpdateTestCase412JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.UpdateTestCase200JSONResponse{
@@ -260,16 +262,18 @@ func (a *PublicAPI) DeleteTestCase(ctx context.Context, request publicapi.Delete
 		return publicapi.DeleteTestCase403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	err := a.Catalog.DeleteTestCase(ctx, p, request.CaseRef)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.DeleteTestCase401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.DeleteTestCase403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.DeleteTestCase404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.DeleteTestCase401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.DeleteTestCase403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.DeleteTestCase404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.DeleteTestCase204Response{}, nil

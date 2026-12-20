@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/apiencode"
@@ -20,16 +19,18 @@ func (a *PublicAPI) ListIssueLinks(ctx context.Context, request publicapi.ListIs
 		return publicapi.ListIssueLinks403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	items, err := a.IssueLinks.ListIssueLinks(ctx, p, request.CaseRef)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.ListIssueLinks401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListIssueLinks403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.ListIssueLinks404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.ListIssueLinks401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.ListIssueLinks403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.ListIssueLinks404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonIssueLink, 0, len(items))
@@ -55,19 +56,20 @@ func (a *PublicAPI) CreateIssueLink(ctx context.Context, request publicapi.Creat
 		URL:      request.Body.Url,
 	}
 	result, err := a.IssueLinks.CreateIssueLink(ctx, p, request.CaseRef, in)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.CreateIssueLink401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.CreateIssueLink403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateIssueLink400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.CreateIssueLink404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.CreateIssueLink401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.CreateIssueLink403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.CreateIssueLink400JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.CreateIssueLink404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	mapped := apiencode.MapIssueLink(result.Link)
@@ -87,16 +89,18 @@ func (a *PublicAPI) DeleteIssueLink(ctx context.Context, request publicapi.Delet
 		return publicapi.DeleteIssueLink403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	err := a.IssueLinks.DeleteIssueLink(ctx, p, request.CaseRef, request.LinkId)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.DeleteIssueLink401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.DeleteIssueLink403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrNotFound) {
-		return publicapi.DeleteIssueLink404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.DeleteIssueLink401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.DeleteIssueLink403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.DeleteIssueLink404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.DeleteIssueLink204Response{}, nil
@@ -122,25 +126,25 @@ func (a *PublicAPI) GetIssueCoverage(ctx context.Context, request publicapi.GetI
 		lastN = &n
 	}
 	out, err := a.IssueLinks.GetIssueCoverage(ctx, p, request.Params.IssueKey, provider, request.Params.AcId, request.Params.Branch, lastN)
-	if errors.Is(err, service.ErrUnauthorized) {
-		return publicapi.GetIssueCoverage401JSONResponse(problem("Unauthorized", 401)), nil
-	}
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.GetIssueCoverage403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.GetIssueCoverage400JSONResponse(problemDetail("Bad Request", 400, err)), nil
-	}
-	var ambiguous *service.AmbiguousProvidersError
-	if errors.As(err, &ambiguous) {
-		return publicapi.GetIssueCoverage409JSONResponse{
-			Type:               "about:blank",
-			Title:              "Conflict",
-			Status:             409,
-			CandidateProviders: append([]string(nil), ambiguous.Candidates...),
-		}, nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 401:
+				return publicapi.GetIssueCoverage401JSONResponse(m.Public()), nil
+			case 403:
+				return publicapi.GetIssueCoverage403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.GetIssueCoverage400JSONResponse(m.Public()), nil
+			case 409:
+				return publicapi.GetIssueCoverage409JSONResponse{
+					Type:               "about:blank",
+					Title:              m.Title,
+					Status:             409,
+					CandidateProviders: append([]string(nil), m.CandidateProviders...),
+				}, nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.GetIssueCoverage200JSONResponse(apiencode.MapIssueCoverage(*out)), nil
