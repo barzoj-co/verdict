@@ -348,29 +348,28 @@ func (s *Store) ListAuditLog(ctx context.Context, tenantID uuid.UUID, p ListAudi
 	)
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		offset := p.Offset
-		if p.Cursor != "" {
-			if parsed, err := uuid.Parse(p.Cursor); err == nil {
-				// Cursor is the last seen audit id; fetch rows after that created_at/id.
-				var createdAt time.Time
-				cerr := tx.QueryRow(ctx, `SELECT created_at FROM audit_log WHERE id = $1`, parsed).Scan(&createdAt)
-				if cerr == nil {
-					rows, err := tx.Query(ctx, `
-						SELECT id, actor, actor_type, action, entity_type, entity_id, details, created_at
-						FROM audit_log
-						WHERE ($1 = '' OR entity_type = $1)
-						  AND ($2 = '' OR action = $2)
-						  AND (created_at, id) < ($3, $4)
-						ORDER BY created_at DESC, id DESC
-						LIMIT $5`,
-						p.EntityType, p.Action, createdAt, parsed, p.Limit+1,
-					)
-					if err != nil {
-						return err
-					}
-					defer rows.Close()
-					return scanAuditRows(rows, p.Limit, &out, &nextCursor)
-				}
+		var createdAt time.Time
+		parsed, ok, err := ResolveUUIDCursor(ctx, tx, p.Cursor, `SELECT created_at FROM audit_log WHERE id = $1`, &createdAt)
+		if err != nil {
+			return err
+		}
+		if ok {
+			// Cursor is the last seen audit id; fetch rows after that created_at/id.
+			rows, err := tx.Query(ctx, `
+				SELECT id, actor, actor_type, action, entity_type, entity_id, details, created_at
+				FROM audit_log
+				WHERE ($1 = '' OR entity_type = $1)
+				  AND ($2 = '' OR action = $2)
+				  AND (created_at, id) < ($3, $4)
+				ORDER BY created_at DESC, id DESC
+				LIMIT $5`,
+				p.EntityType, p.Action, createdAt, parsed, p.Limit+1,
+			)
+			if err != nil {
+				return err
 			}
+			defer rows.Close()
+			return scanAuditRows(rows, p.Limit, &out, &nextCursor)
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT id, actor, actor_type, action, entity_type, entity_id, details, created_at

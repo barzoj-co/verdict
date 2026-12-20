@@ -106,7 +106,7 @@ func (a *PublicAPI) IngestProjectReport(ctx context.Context, request publicapi.I
 		return publicapi.IngestProjectReport401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Runs == nil || request.Body == nil {
-		return publicapi.IngestProjectReport400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.IngestProjectReport400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	nonFatal := true
 	if request.Params.NonFatal != nil {
@@ -124,7 +124,7 @@ func (a *PublicAPI) IngestRunReport(ctx context.Context, request publicapi.Inges
 		return publicapi.IngestRunReport401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Runs == nil || request.Body == nil {
-		return publicapi.IngestRunReport400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.IngestRunReport400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	nonFatal := false
 	if request.Params.NonFatal != nil {
@@ -160,6 +160,9 @@ func (a *PublicAPI) ListUnmappedResults(ctx context.Context, request publicapi.L
 	}
 	if errors.Is(err, service.ErrForbidden) {
 		return publicapi.ListUnmappedResults403JSONResponse(problem("Forbidden", 403)), nil
+	}
+	if errors.Is(err, service.ErrInvalid) {
+		return publicapi.ListUnmappedResults400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if errors.Is(err, service.ErrNotFound) {
 		return publicapi.ListUnmappedResults404JSONResponse(problem("Not Found", 404)), nil

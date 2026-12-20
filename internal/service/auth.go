@@ -188,5 +188,6 @@ func (s *AuthService) ListAuditLog(ctx context.Context, p *auth.Principal, param
 	if p == nil || !p.CanAdminTenantWide() {
 		return nil, "", ErrForbidden
 	}
-	return s.Store.ListAuditLog(ctx, p.TenantID, params)
+	items, next, err := s.Store.ListAuditLog(ctx, p.TenantID, params)
+	return items, next, mapStoreErr(err)
 }

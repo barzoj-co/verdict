@@ -469,14 +469,14 @@ func (s *Store) ListUnmappedResults(ctx context.Context, tenantID, runID uuid.UU
 			FROM unmapped_results ur
 			WHERE ur.run_id = $1
 			  AND ($2 OR ur.is_current)`
-		if p.Cursor != "" {
-			if id, err := uuid.Parse(p.Cursor); err == nil {
-				var createdAt time.Time
-				if err := tx.QueryRow(ctx, `SELECT created_at FROM unmapped_results WHERE id = $1`, id).Scan(&createdAt); err == nil {
-					args = append(args, createdAt, id)
-					filter += fmt.Sprintf(` AND (ur.created_at, ur.id) < ($%d, $%d)`, len(args)-1, len(args))
-				}
-			}
+		var createdAt time.Time
+		id, ok, err := ResolveUUIDCursor(ctx, tx, p.Cursor, `SELECT created_at FROM unmapped_results WHERE id = $1`, &createdAt)
+		if err != nil {
+			return err
+		}
+		if ok {
+			args = append(args, createdAt, id)
+			filter += fmt.Sprintf(` AND (ur.created_at, ur.id) < ($%d, $%d)`, len(args)-1, len(args))
 		}
 		limitIdx := len(args) + 1
 		query := `

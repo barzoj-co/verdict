@@ -38,7 +38,7 @@ model HealthStatus {
 @doc("Cursor pagination request parameters shared by list endpoints.")
 model CursorPageParams {
   @query
-  @doc("Opaque cursor from a previous page's next_cursor.")
+  @doc("Opaque cursor from a previous page's next_cursor. A non-empty invalid or unknown cursor returns 400.")
   cursor?: string;
 
   @query

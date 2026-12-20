@@ -19,7 +19,7 @@ func (a *PublicAPI) CreateToken(ctx context.Context, request publicapi.CreateTok
 		return publicapi.CreateToken401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Auth == nil || request.Body == nil {
-		return publicapi.CreateToken400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateToken400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	scopes := make([]string, 0, len(request.Body.Scopes))
 	for _, s := range request.Body.Scopes {
@@ -41,7 +41,7 @@ func (a *PublicAPI) CreateToken(ctx context.Context, request publicapi.CreateTok
 		return publicapi.CreateToken403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateToken400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateToken400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if err != nil {
 		return nil, err
@@ -126,6 +126,9 @@ func (a *PublicAPI) ListAuditLog(ctx context.Context, request publicapi.ListAudi
 	items, next, err := a.Auth.ListAuditLog(ctx, p, params)
 	if errors.Is(err, service.ErrForbidden) {
 		return publicapi.ListAuditLog403JSONResponse(problem("Forbidden", 403)), nil
+	}
+	if errors.Is(err, service.ErrInvalid) {
+		return publicapi.ListAuditLog400JSONResponse(problemDetail("Bad Request", 400, err)), nil
 	}
 	if err != nil {
 		return nil, err
