@@ -81,7 +81,11 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 					return
 				}
 				rec, err := cfg.Tokens.LookupTokenByHash(r.Context(), HashSecret(raw))
-				if err != nil || rec == nil {
+				if err != nil {
+					writeUnavailable(w)
+					return
+				}
+				if rec == nil {
 					writeUnauthorized(w)
 					return
 				}
@@ -145,6 +149,16 @@ func writeUnauthorized(w http.ResponseWriter) {
 		"type":   "about:blank",
 		"title":  "Unauthorized",
 		"status": http.StatusUnauthorized,
+	})
+}
+
+func writeUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusServiceUnavailable)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type":   "about:blank",
+		"title":  "Service Unavailable",
+		"status": http.StatusServiceUnavailable,
 	})
 }
 

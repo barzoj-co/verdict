@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
+
+var tenantSlugPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$`)
 
 // AuthStore is the persistence surface used by AuthService.
 type AuthStore interface {
@@ -48,6 +51,12 @@ func (s *AuthService) CreateTenant(ctx context.Context, in CreateTenantInput) (*
 	if slug == "" || name == "" {
 		return nil, fmt.Errorf("%w: slug and name are required", ErrInvalid)
 	}
+	if len(slug) > 64 || !tenantSlugPattern.MatchString(slug) {
+		return nil, fmt.Errorf("%w: slug must match %s", ErrInvalid, tenantSlugPattern.String())
+	}
+	if len(name) > 256 {
+		return nil, fmt.Errorf("%w: name exceeds 256 characters", ErrInvalid)
+	}
 	secret, err := auth.GenerateSecret()
 	if err != nil {
 		return nil, err
@@ -74,7 +83,7 @@ type CreateTokenInput struct {
 	Name       string
 	ActorType  string
 	Scopes     []string
-	ProjectIDs []uuid.UUID
+	ProjectIDs *[]uuid.UUID // nil = unrestricted; non-nil empty is invalid
 	ExpiresAt  *time.Time
 }
 
@@ -92,6 +101,25 @@ func (s *AuthService) CreateToken(ctx context.Context, p *auth.Principal, in Cre
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
 		return nil, fmt.Errorf("%w: name is required", ErrInvalid)
+	}
+	if len(name) > 128 {
+		return nil, fmt.Errorf("%w: name exceeds 128 characters", ErrInvalid)
+	}
+	var projectIDs []uuid.UUID
+	if in.ProjectIDs != nil {
+		if len(*in.ProjectIDs) == 0 {
+			return nil, fmt.Errorf("%w: project_ids must be omitted, null, or a non-empty array", ErrInvalid)
+		}
+		projectIDs = append([]uuid.UUID(nil), (*in.ProjectIDs)...)
+		if len(p.ProjectIDs) > 0 {
+			for _, id := range projectIDs {
+				if !p.AllowedProject(id) {
+					return nil, ErrForbidden
+				}
+			}
+		}
+	} else if len(p.ProjectIDs) > 0 {
+		return nil, ErrForbidden
 	}
 	actorType, err := auth.ParseActorType(in.ActorType)
 	if err != nil {
@@ -121,7 +149,7 @@ func (s *AuthService) CreateToken(ctx context.Context, p *auth.Principal, in Cre
 		Name:       name,
 		ActorType:  string(actorType),
 		Scopes:     scopes,
-		ProjectIDs: in.ProjectIDs,
+		ProjectIDs: projectIDs,
 		ExpiresAt:  in.ExpiresAt,
 		TokenHash:  auth.HashSecret(secret),
 		CreatedBy:  p.Name,

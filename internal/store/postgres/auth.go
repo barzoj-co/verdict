@@ -104,6 +104,7 @@ func (s *Store) LookupTokenByHash(ctx context.Context, tokenHash string) (*auth.
 		}
 		rec.Scopes = append(rec.Scopes, sc)
 	}
+	// Preserve NULL vs empty: NULL stays nil (unrestricted); empty array stays non-nil.
 	rec.ProjectIDs = projectIDs
 	return &rec, nil
 }

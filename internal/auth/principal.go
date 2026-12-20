@@ -17,7 +17,7 @@ type Principal struct {
 	Name       string
 	ActorType  ActorType
 	Scopes     []Scope
-	ProjectIDs []uuid.UUID // nil/empty = unrestricted
+	ProjectIDs []uuid.UUID // nil = unrestricted; non-nil empty = no projects
 	Operator   bool        // true when authenticated with VERDICT_OPERATOR_KEY
 }
 

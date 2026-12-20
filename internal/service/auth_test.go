@@ -100,6 +100,9 @@ func TestAuthServiceCreateTenantAndToken(t *testing.T) {
 	if _, err := svc.CreateTenant(context.Background(), service.CreateTenantInput{}); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected invalid, got %v", err)
 	}
+	if _, err := svc.CreateTenant(context.Background(), service.CreateTenantInput{Slug: "Bad_Slug", Name: "Acme"}); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("expected invalid slug, got %v", err)
+	}
 
 	admin := &auth.Principal{TenantID: tenantID, Name: "admin", ActorType: auth.ActorHuman, Scopes: []auth.Scope{auth.ScopeAdmin}}
 	ro := &auth.Principal{TenantID: tenantID, Name: "ro", ActorType: auth.ActorAgent, Scopes: []auth.Scope{auth.ScopeAgentRO}}
@@ -118,6 +121,22 @@ func TestAuthServiceCreateTenantAndToken(t *testing.T) {
 	}
 	if _, err := svc.CreateToken(context.Background(), admin, service.CreateTokenInput{Name: "x", ActorType: "human", Scopes: nil}); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected invalid scopes, got %v", err)
+	}
+	empty := []uuid.UUID{}
+	if _, err := svc.CreateToken(context.Background(), admin, service.CreateTokenInput{Name: "x", ActorType: "human", Scopes: []string{"admin"}, ProjectIDs: &empty}); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("expected invalid empty project_ids, got %v", err)
+	}
+	proj := uuid.MustParse("11111111-1111-1111-1111-111111111111")
+	other := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	restricted := &auth.Principal{TenantID: tenantID, Name: "proj-admin", ActorType: auth.ActorHuman, Scopes: []auth.Scope{auth.ScopeAdmin}, ProjectIDs: []uuid.UUID{proj}}
+	if _, err := svc.CreateToken(context.Background(), restricted, service.CreateTokenInput{Name: "wide", ActorType: "human", Scopes: []string{"admin"}}); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("restricted admin must not mint unrestricted token, got %v", err)
+	}
+	if _, err := svc.CreateToken(context.Background(), restricted, service.CreateTokenInput{Name: "other", ActorType: "human", Scopes: []string{"admin"}, ProjectIDs: &[]uuid.UUID{other}}); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("restricted admin must not mint token for other project, got %v", err)
+	}
+	if _, err := svc.CreateToken(context.Background(), restricted, service.CreateTokenInput{Name: "same", ActorType: "human", Scopes: []string{"ci:ingest"}, ProjectIDs: &[]uuid.UUID{proj}}); err != nil {
+		t.Fatalf("restricted admin may mint subset token: %v", err)
 	}
 
 	items, err := svc.ListTokens(context.Background(), admin, false)

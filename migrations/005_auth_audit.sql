@@ -87,9 +87,16 @@ END $$;
 -- Schema USAGE/CREATE for helpers is granted by admin bootstrap (EnsureRoles).
 REVOKE ALL ON TABLE api_tokens FROM verdict_auth;
 GRANT SELECT ON TABLE api_tokens TO verdict_auth;
+REVOKE ALL ON TABLE tenants FROM verdict_auth;
+GRANT SELECT ON TABLE tenants TO verdict_auth;
 
 DROP POLICY IF EXISTS api_tokens_auth_select ON api_tokens;
 CREATE POLICY api_tokens_auth_select ON api_tokens
+  FOR SELECT TO verdict_auth
+  USING (true);
+
+DROP POLICY IF EXISTS tenants_auth_select ON tenants;
+CREATE POLICY tenants_auth_select ON tenants
   FOR SELECT TO verdict_auth
   USING (true);
 
@@ -119,7 +126,10 @@ AS $$
     t.expires_at,
     t.revoked_at
   FROM api_tokens AS t
+  INNER JOIN tenants AS tn ON tn.id = t.tenant_id
   WHERE t.token_hash = p_token_hash
+    AND tn.status = 'active'
+    AND tn.deleted_at IS NULL
   LIMIT 1;
 $$;
 
@@ -196,49 +206,67 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $$
 DECLARE
+  v_existing tenants%ROWTYPE;
+  v_has_tokens BOOLEAN;
   v_tenant_id UUID := gen_random_uuid();
   v_token_id UUID := gen_random_uuid();
   v_now TIMESTAMPTZ := now();
+  v_created BOOLEAN := true;
 BEGIN
-  INSERT INTO tenants (id, slug, name, status, created_at)
-  VALUES (v_tenant_id, p_slug, p_name, 'active', v_now);
+  SELECT * INTO v_existing
+  FROM tenants
+  WHERE slug = p_slug AND deleted_at IS NULL;
+
+  IF FOUND THEN
+    SELECT EXISTS(SELECT 1 FROM api_tokens AS tok WHERE tok.tenant_id = v_existing.id) INTO v_has_tokens;
+    IF v_has_tokens THEN
+      RAISE EXCEPTION 'tenant slug already exists' USING ERRCODE = '23505';
+    END IF;
+    -- Single-mode bootstrap (and recovery) may seed a tenant with no tokens.
+    v_tenant_id := v_existing.id;
+    v_now := v_existing.created_at;
+    v_created := false;
+  ELSE
+    INSERT INTO tenants (id, slug, name, status, created_at)
+    VALUES (v_tenant_id, p_slug, p_name, 'active', v_now);
+
+    INSERT INTO audit_log (
+      tenant_id, actor, actor_type, action, entity_type, entity_id, details, created_at
+    ) VALUES (
+      v_tenant_id, 'operator', 'operator', 'tenant.create', 'tenant', v_tenant_id::text,
+      jsonb_build_object('slug', p_slug, 'name', p_name), v_now
+    );
+  END IF;
 
   INSERT INTO api_tokens (
     tenant_id, id, name, prefix, token_hash, scopes, actor_type,
     created_at, created_by, project_ids
   ) VALUES (
     v_tenant_id, v_token_id, p_token_name, 'vrd_', p_token_hash, ARRAY['admin']::TEXT[], 'operator',
-    v_now, 'operator', NULL
-  );
-
-  INSERT INTO audit_log (
-    tenant_id, actor, actor_type, action, entity_type, entity_id, details, created_at
-  ) VALUES (
-    v_tenant_id, 'operator', 'operator', 'tenant.create', 'tenant', v_tenant_id::text,
-    jsonb_build_object('slug', p_slug, 'name', p_name), v_now
+    now(), 'operator', NULL
   );
 
   INSERT INTO audit_log (
     tenant_id, actor, actor_type, action, entity_type, entity_id, details, created_at
   ) VALUES (
     v_tenant_id, 'operator', 'operator', 'token.create', 'api_token', v_token_id::text,
-    jsonb_build_object('name', p_token_name, 'scopes', ARRAY['admin'], 'initial', true), v_now
+    jsonb_build_object('name', p_token_name, 'scopes', ARRAY['admin'], 'initial', true), now()
   );
 
   RETURN QUERY
   SELECT
     v_tenant_id,
-    p_slug,
-    p_name,
-    'active'::TEXT,
+    CASE WHEN v_created THEN p_slug ELSE v_existing.slug END,
+    CASE WHEN v_created THEN p_name ELSE v_existing.name END,
+    CASE WHEN v_created THEN 'active'::TEXT ELSE v_existing.status END,
     v_now,
-    NULL::TIMESTAMPTZ,
+    CASE WHEN v_created THEN NULL::TIMESTAMPTZ ELSE v_existing.deleted_at END,
     v_token_id,
     p_token_name,
     'operator'::TEXT,
     ARRAY['admin']::TEXT[],
     NULL::UUID[],
-    v_now,
+    now(),
     NULL::TIMESTAMPTZ,
     NULL::TIMESTAMPTZ,
     NULL::TIMESTAMPTZ;

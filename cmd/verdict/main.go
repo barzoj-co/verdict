@@ -56,6 +56,10 @@ func main() {
 		log.Fatalf("open store: %v", err)
 	}
 	defer store.Close()
+	if store.DefaultAdminSecret != "" {
+		log.Printf("single-mode initial admin token (shown once): %s", store.DefaultAdminSecret)
+		store.DefaultAdminSecret = ""
+	}
 
 	authSvc := &service.AuthService{Store: store}
 	public := &server.PublicAPI{DB: store, Auth: authSvc}

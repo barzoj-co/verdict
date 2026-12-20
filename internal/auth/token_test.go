@@ -51,6 +51,9 @@ func TestScopeHelpers(t *testing.T) {
 	if !auth.AllowedProject(nil, a) {
 		t.Fatal("nil project restriction is unrestricted")
 	}
+	if auth.AllowedProject([]uuid.UUID{}, a) {
+		t.Fatal("empty non-nil restriction denies all projects")
+	}
 	if auth.AllowedProject([]uuid.UUID{a}, b) {
 		t.Fatal("restricted token must deny outside project")
 	}

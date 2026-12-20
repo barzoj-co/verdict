@@ -251,6 +251,98 @@ func TestScopedTokensRevokeAuditIsolation(t *testing.T) {
 	if !auth.AllowedProject([]uuid.UUID{projectID}, projectID) || auth.AllowedProject([]uuid.UUID{projectID}, uuid.New()) {
 		t.Fatal("AllowedProject helper failed")
 	}
+
+	empty := mustJSON(t, mux, http.MethodPost, "/v1/tokens", adminA.Secret, map[string]any{
+		"name": "empty-proj", "actor_type": "human", "scopes": []string{"admin"}, "project_ids": []string{},
+	})
+	if empty.Code != http.StatusBadRequest {
+		t.Fatalf("empty project_ids: got %d %s", empty.Code, empty.Body.String())
+	}
+
+	wide := mustJSON(t, mux, http.MethodPost, "/v1/tokens", projTok.Secret, map[string]any{
+		"name": "escape", "actor_type": "human", "scopes": []string{"admin"},
+	})
+	if wide.Code != http.StatusForbidden {
+		t.Fatalf("restricted admin mint unrestricted: got %d %s", wide.Code, wide.Body.String())
+	}
+
+	badSlug := mustJSON(t, mux, http.MethodPost, "/admin/v1/tenants", e2eOperatorKey, map[string]any{
+		"slug": "Bad_Slug", "name": "Nope",
+	})
+	if badSlug.Code != http.StatusBadRequest {
+		t.Fatalf("invalid slug: got %d %s", badSlug.Code, badSlug.Body.String())
+	}
+
+	adminPool2, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool2.Close()
+	tenantA := uuid.MustParse(adminA.TenantID)
+	mustExec(t, adminPool2, `UPDATE tenants SET status = 'suspended' WHERE id = $1`, tenantA)
+	suspended := mustJSON(t, mux, http.MethodGet, "/v1/tokens", adminA.Secret, nil)
+	if suspended.Code != http.StatusUnauthorized {
+		t.Fatalf("suspended tenant token: got %d", suspended.Code)
+	}
+}
+
+func TestSingleModeIssuesAdminTokenAndOperatorCanAttach(t *testing.T) {
+	cfg := testConfig(t)
+	ctx := context.Background()
+
+	slug := "single-" + uuid.NewString()[:8]
+	single := cfg
+	single.Mode = postgres.ModeSingle
+	single.DefaultTenantSlug = slug
+	store, err := postgres.Open(ctx, single)
+	if err != nil {
+		t.Fatalf("open single: %v", err)
+	}
+	defer store.Close()
+	if store.DefaultAdminSecret == "" || !strings.HasPrefix(store.DefaultAdminSecret, "vrd_") {
+		t.Fatal("expected single-mode initial admin secret")
+	}
+
+	authSvc := &service.AuthService{Store: store}
+	mux := server.NewMuxWithAuth(
+		&server.PublicAPI{DB: store, Auth: authSvc},
+		&server.OperatorAPI{Auth: authSvc},
+		server.Options{OperatorKey: e2eOperatorKey, Tokens: store},
+	)
+	list := mustJSON(t, mux, http.MethodGet, "/v1/tokens", store.DefaultAdminSecret, nil)
+	if list.Code != http.StatusOK {
+		t.Fatalf("single-mode admin token: %d %s", list.Code, list.Body.String())
+	}
+
+	// Tokenless existing tenant can receive an initial admin token via operator create.
+	admin, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	bareID := uuid.New()
+	bareSlug := "bare-" + uuid.NewString()[:8]
+	mustExec(t, admin, `INSERT INTO tenants (id, slug, name, status) VALUES ($1, $2, $3, 'active')`, bareID, bareSlug, bareSlug)
+	attached := mustJSON(t, mux, http.MethodPost, "/admin/v1/tenants", e2eOperatorKey, map[string]any{
+		"slug": bareSlug, "name": bareSlug,
+	})
+	if attached.Code != http.StatusCreated {
+		t.Fatalf("attach token to tokenless tenant: %d %s", attached.Code, attached.Body.String())
+	}
+	var body struct {
+		Secret string `json:"secret"`
+		Tenant struct {
+			ID string `json:"id"`
+		} `json:"tenant"`
+	}
+	mustDecode(t, attached.Body, &body)
+	if body.Tenant.ID != bareID.String() {
+		t.Fatalf("expected existing tenant id %s got %s", bareID, body.Tenant.ID)
+	}
+	ok := mustJSON(t, mux, http.MethodGet, "/v1/tokens", body.Secret, nil)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("attached admin token: %d %s", ok.Code, ok.Body.String())
+	}
 }
 
 func TestPublicOpenAPIOmitsAdmin(t *testing.T) {

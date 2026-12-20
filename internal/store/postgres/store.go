@@ -17,6 +17,9 @@ type Store struct {
 	pool *pgxpool.Pool
 	// DefaultTenant is set in single-tenant mode after EnsureDefaultTenant.
 	DefaultTenant uuid.UUID
+	// DefaultAdminSecret is set once when single-mode bootstrap issues the
+	// initial admin token. Callers should print it once and clear the field.
+	DefaultAdminSecret string
 }
 
 // Config controls role bootstrap, migrations, and runtime database access.
@@ -107,6 +110,14 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, err
 	}
 	store.DefaultTenant = tenantID
+	if mode == ModeSingle && tenantID != uuid.Nil {
+		secret, err := store.ensureSingleModeAdminToken(ctx, tenantID, cfg.DefaultTenantSlug)
+		if err != nil {
+			pool.Close()
+			return nil, err
+		}
+		store.DefaultAdminSecret = secret
+	}
 	return store, nil
 }
 

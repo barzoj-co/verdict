@@ -44,7 +44,7 @@ Auth rules:
 - Operator routes are absent from the public OpenAPI document by construction.
 - Missing, malformed, unknown, expired, or revoked tokens return `401` with no tenant existence hint; revocation is immediate (no positive cache).
 
-Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`).
+Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` catalog/run writes, `ci:ingest` ingest only, `admin` all tenant ops). `AllowedProject` enforces optional `project_ids` restrictions (callers map deny → `404`). A project-restricted admin token may mint only tokens whose `project_ids` are a non-empty subset of its own restriction. `project_ids: []` is rejected; omitted or null means unrestricted.
 
 ## Code generation pipeline
 
@@ -61,7 +61,9 @@ Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` c
 3. **App** (`VERDICT_APP_DATABASE_URL`, required): runtime pool as `verdict_app`. Startup asserts non-superuser / no `BYPASSRLS`.
 4. **Helpers** (`verdict_auth`, `verdict_operator`): NOLOGIN, no `BYPASSRLS`. Own narrowly-scoped `SECURITY DEFINER` functions (`SET search_path = pg_catalog, public`). `verdict_app` receives `EXECUTE` only — never cross-tenant table `SELECT`.
 
-Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. `last_used_at` updates run inside `WithTenant` after tenant resolution.
+Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_token_hash)`. Lookup succeeds only for tokens whose tenant is `active` and not soft-deleted. Operator tenant create/list/get use `operator_create_tenant` / `operator_list_tenants` / `operator_get_tenant`. Creating a tenant whose slug already exists is a conflict unless that tenant has no tokens yet (single-mode bootstrap / recovery), in which case the operator call issues the initial admin token. `last_used_at` updates run inside `WithTenant` after tenant resolution.
+
+Lookup/storage errors during authentication return `503`; missing, malformed, unknown, expired, revoked, or inactive-tenant tokens return `401`.
 
 ### Deployment modes (`REQ-TEN-005`)
 
@@ -72,6 +74,8 @@ Token lookup before `app.tenant_id` is known uses `lookup_api_token_by_hash(p_to
 | `VERDICT_OPERATOR_KEY` | Required operator bearer secret (must not use `vrd_` prefix) |
 
 `Store.WithTenant(ctx, tenantID, fn)` sets transaction-local `app.tenant_id`.
+
+In `VERDICT_MODE=single`, startup seeds the default tenant if needed and, when that tenant has no tokens, issues an initial `admin` bearer secret and prints it once to the process log.
 
 ### Domain schema (auth-relevant)
 

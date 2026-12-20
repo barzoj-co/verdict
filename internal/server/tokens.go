@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	openapi_types "github.com/oapi-codegen/runtime/types"
+	"github.com/google/uuid"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/auth"
@@ -25,15 +25,16 @@ func (a *PublicAPI) CreateToken(ctx context.Context, request publicapi.CreateTok
 	for _, s := range request.Body.Scopes {
 		scopes = append(scopes, string(s))
 	}
-	var projectIDs []openapi_types.UUID
+	var projectIDs *[]uuid.UUID
 	if request.Body.ProjectIds != nil {
-		projectIDs = *request.Body.ProjectIds
+		ids := append([]uuid.UUID(nil), (*request.Body.ProjectIds)...)
+		projectIDs = &ids
 	}
 	res, err := a.Auth.CreateToken(ctx, p, service.CreateTokenInput{
 		Name:       request.Body.Name,
 		ActorType:  string(request.Body.ActorType),
 		Scopes:     scopes,
-		ProjectIDs: uuidsFromOpenAPI(projectIDs),
+		ProjectIDs: projectIDs,
 		ExpiresAt:  request.Body.ExpiresAt,
 	})
 	if errors.Is(err, service.ErrForbidden) {

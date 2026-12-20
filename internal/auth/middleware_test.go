@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,9 +15,13 @@ import (
 
 type memTokens struct {
 	byHash map[string]*auth.TokenRecord
+	err    error
 }
 
 func (m *memTokens) LookupTokenByHash(_ context.Context, tokenHash string) (*auth.TokenRecord, error) {
+	if m.err != nil {
+		return nil, m.err
+	}
 	return m.byHash[tokenHash], nil
 }
 
@@ -106,6 +111,18 @@ func TestMiddlewareOperatorAndPublicSeparation(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+secret)
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("got %d", rec.Code)
+		}
+	})
+
+	t.Run("lookup_error_503", func(t *testing.T) {
+		tokens.err = errors.New("db down")
+		defer func() { tokens.err = nil }()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/v1/tokens", nil)
+		req.Header.Set("Authorization", "Bearer "+secret)
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("got %d", rec.Code)
 		}
 	})

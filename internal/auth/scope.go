@@ -72,10 +72,11 @@ func HasAnyScope(scopes []Scope, wants ...Scope) bool {
 }
 
 // AllowedProject reports whether projectID is permitted for a token.
-// Nil or empty projectIDs means unrestricted. Outside the set returns false
-// so callers can map to 404 (REQ-AUTH-002).
+// Nil projectIDs means unrestricted. A non-nil empty slice means no projects
+// are allowed. Outside the set returns false so callers can map to 404
+// (REQ-AUTH-002).
 func AllowedProject(projectIDs []uuid.UUID, projectID uuid.UUID) bool {
-	if len(projectIDs) == 0 {
+	if projectIDs == nil {
 		return true
 	}
 	return slices.Contains(projectIDs, projectID)

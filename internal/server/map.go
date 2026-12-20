@@ -1,9 +1,6 @@
 package server
 
 import (
-	"github.com/google/uuid"
-	openapi_types "github.com/oapi-codegen/runtime/types"
-
 	operatorapi "github.com/barzoj-co/verdict/gen/go/operatorapi"
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
@@ -93,11 +90,4 @@ func mapOperatorTenant(t postgres.Tenant) operatorapi.VerdictCommonTenant {
 		CreatedAt: t.CreatedAt,
 		DeletedAt: t.DeletedAt,
 	}
-}
-
-func uuidsFromOpenAPI(ids []openapi_types.UUID) []uuid.UUID {
-	if len(ids) == 0 {
-		return nil
-	}
-	return append([]uuid.UUID(nil), ids...)
 }
