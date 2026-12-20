@@ -103,6 +103,8 @@ func TestScopedTokensRevokeAuditIsolation(t *testing.T) {
 	declareAutomationKey(t, "e2e.auth.invalid_tokens_rejected")
 	declareAutomationKey(t, "e2e.auth.audit_log_records_writes")
 	declareAutomationKey(t, "e2e.storage.no_physical_delete_tombstones")
+	// TC-TMS-61 — token secrets never reappear after creation (REQ-API-005).
+	declareAutomationKey(t, "e2e.api.secrets_never_logged")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	store, err := postgres.Open(ctx, cfg)

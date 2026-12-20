@@ -13,6 +13,7 @@
 | `make test` | Unit/arch/contract tests (runs `generate` first) |
 | `make test-e2e` | Real Postgres + live HTTP E2E |
 | `go run ./cmd/junitconv` | Convert `go test -json` → JUnit XML for CI ingest |
+| `go run ./cmd/cisummary` | Format Verdict CI PR summary markdown from ingest JSON + JUnit |
 | `make lint` | golangci-lint |
 | `make check` | generate + vet + test + lint |
 | `go test ./internal/archtest/...` | DB driver import boundary (`archtest`) |

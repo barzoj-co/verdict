@@ -195,6 +195,8 @@ func TestUnifiedTestRunsAndResults(t *testing.T) {
 
 	t.Run("TC-TMS-32_single_and_batch_results_invalid_status", func(t *testing.T) {
 		declareAutomationKey(t, "e2e.run.submit_results_single_and_batch")
+		// TC-TMS-64 — invalid batch item rolls back (REQ-OPS-003 atomicity).
+		declareAutomationKey(t, "e2e.ops.atomic_writes_fault_injection")
 		run := mustCreateRun(t, mux, rwTok.Secret, map[string]any{
 			"name": "results-run", "source": "manual", "case_ids": []string{caseRoot.ID},
 		})

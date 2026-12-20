@@ -45,16 +45,14 @@ Note: `/mcp` Streamable HTTP is live (`internal/transport/mcp`) using the offici
 ## ENG-E2E — 100% 1:1 End-to-End Test Case Coverage
 
 - **ENG-E2E-1** Every `active` test case in the dogfooding catalog (`TC-TMS-*`) is backed by a real automated E2E test against a real database and a live HTTP/MCP server. No mocked storage in E2E.
-- **ENG-E2E-2** Mapping is 1:1 by deterministic `automation_key` (e.g. `e2e.tenant.isolation_cross_tenant_read_denied`); a CI check fails on catalog cases without a test and tests without a catalog case.
-- **ENG-E2E-3** CI emits JUnit XML via in-repo `cmd/junitconv` (from `go test -json`; no third-party JUnit binary). Once M2 is live, results are ingested into our own TMS (`TMS` project) with `key_rule=name` and `non_fatal=true`.
+- **ENG-E2E-2** Mapping is bidirectional 1:1 by deterministic `automation_key` (e.g. `e2e.tenant.isolation_cross_tenant_read_denied`); `internal/tmscatalog` embeds the active `TC-TMS-1..70` keys and CI fails when an E2E tree is missing a `declareAutomationKey` for any catalog key or declares a key that is not in Active (AST-parsed call expressions only; comments never satisfy the gate).
+- **ENG-E2E-3** CI emits JUnit XML via in-repo `cmd/junitconv` (from `go test -json`; no third-party JUnit binary). Results are ingested into the dogfooding TMS project (`key_rule=name`, `non_fatal=true`) when CI secrets are present, and a non-blocking PR summary comment is posted on same-repo pull requests.
 - **ENG-E2E-4** A feature PR is not complete until its E2E test case(s) exist in the catalog and pass in CI.
-
-Note: full catalog mapping lands with later milestones; T-00 ships the Postgres RLS/append-only and health E2E harness.
 
 ## ENG-CI — CI, Security & No-Leak Baseline (from T-00)
 
 - **ENG-CI-1** All GitHub Actions pinned to full commit SHAs with version comments; least-privilege `permissions:` per workflow/job; `main` protected by a ruleset.
-- **ENG-CI-2** Required checks on every PR: `make generate` (no diff), `go vet`, `go test -race`, coverage ≥ 70%, real DB Docker E2E on `ubuntu-latest`, `golangci-lint`, `govulncheck`, `gosec`, CodeQL (`go` + `actions`), Dependency Review, Renovate, `no-leak`.
+- **ENG-CI-2** Required checks on every PR: `make generate` (no diff), `gofmt`, `go vet`, `go test -race`, coverage ≥ 70%, real DB Docker E2E on `ubuntu-latest`, `golangci-lint`, `govulncheck`, `gosec`, CodeQL (`go` + `actions`), Dependency Review, Renovate, `no-leak`.
 - **ENG-CI-3** `no-leak` fails on private infra references, hosting providers, production domains/IPs, secrets/tokens, or personal names in the public repository. Commits, PRs and issues use neutral roles only (`maintainer`, `operator`, `developer`).
 - **ENG-CI-4** `docs/ARCHITECTURE.md` describes only the current implemented state and is updated in the same PR as structural changes.
 - **ENG-CI-5** Merge only via `merge_commit`, only with a Reviewer `APPROVE` on the exact head SHA and all checks green.
@@ -64,5 +62,5 @@ Note: full catalog mapping lands with later milestones; T-00 ships the Postgres 
 1. **Repo + tracker:** create public core repository (AGPL-3.0); migrate requirements/stories into GitHub Issues; requirements docs stop being a tracker.
 2. **T-00 bootstrap:** TypeSpec packages + `make generate`, DB migrations + RLS/append-only harness, full CI stack, `docs/ENGINEERING_STANDARDS.md`, `docs/ARCHITECTURE.md`.
 3. **M1 (Catalog + Auth + soft delete + `issue_links`):** start the dogfooding instance; import catalog with `issue_links`; TMS database becomes the single source of truth.
-4. **M2 (Runs + JUnit ingest):** GitHub Actions convert E2E `go test -json` → JUnit via `cmd/junitconv`, ingest into project `TMS` (`non_fatal=true`), and post a non-blocking PR summary comment.
+4. **M2 (Runs + JUnit ingest):** GitHub Actions convert E2E `go test -json` → JUnit via `cmd/junitconv`, ingest into the dogfooding TMS project (`non_fatal=true`) when `VERDICT_API_URL` / `VERDICT_CI_TOKEN` / `VERDICT_PROJECT_ID` are set, and post a non-blocking PR summary comment (`<!-- verdict-ci-summary -->`) via `cmd/cisummary` — never embedding secret URLs or tokens.
 5. **M3 (`/mcp`):** connect agents to the TMS over Streamable HTTP MCP.

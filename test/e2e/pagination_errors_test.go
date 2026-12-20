@@ -15,6 +15,8 @@ import (
 )
 
 func TestInvalidCursorsAndProblemDetail(t *testing.T) {
+	// TC-TMS-58 — uniform ProblemDetails + cursor 400s (REQ-API-002).
+	declareAutomationKey(t, "e2e.api.error_shape_and_cursor")
 	mux := catalogMux(t)
 	admin := provisionTenant(t, mux, "page-"+uuid.NewString()[:8])
 	rwTok := createToken(t, mux, admin.Secret, map[string]any{
@@ -57,33 +59,27 @@ func TestInvalidCursorsAndProblemDetail(t *testing.T) {
 	}
 
 	t.Run("test_cases_malformed_cursor", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.api.invalid_cursor_test_cases")
 		q := url.Values{"limit": {"1"}, "cursor": {"not-a-uuid"}}
 		assertCursor400(t, "/v1/projects/PGE/test-cases?"+q.Encode(), admin.Secret)
 	})
 	t.Run("test_cases_unknown_cursor", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.api.unknown_cursor_test_cases")
 		q := url.Values{"limit": {"1"}, "cursor": {uuid.New().String()}}
 		assertCursor400(t, "/v1/projects/PGE/test-cases?"+q.Encode(), admin.Secret)
 	})
 	t.Run("audit_log_malformed_cursor", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.api.invalid_cursor_audit_log")
 		q := url.Values{"limit": {"1"}, "cursor": {"garbage"}}
 		assertCursor400(t, "/v1/audit-log?"+q.Encode(), admin.Secret)
 	})
 	t.Run("search_malformed_cursor", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.api.invalid_cursor_search")
 		q := url.Values{"limit": {"1"}, "cursor": {"%%%"}}
 		assertCursor400(t, "/v1/search/test-cases?"+q.Encode(), admin.Secret)
 	})
 	t.Run("runs_malformed_cursor", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.api.invalid_cursor_runs")
 		q := url.Values{"limit": {"1"}, "cursor": {"nope"}}
 		assertCursor400(t, "/v1/projects/PGE/runs?"+q.Encode(), admin.Secret)
 	})
 
 	t.Run("validation_detail_on_create_project", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.api.problem_details_detail_populated")
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects", admin.Secret, map[string]any{
 			"key": "bad", "name": "n",
 		})
@@ -104,7 +100,6 @@ func TestInvalidCursorsAndProblemDetail(t *testing.T) {
 	})
 
 	t.Run("automation_key_whitespace_trimmed_to_null", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.catalog.automation_key_whitespace_null")
 		ws := "   \t  "
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/PGE/test-cases", rwTok.Secret, map[string]any{
 			"title": "ws-key", "automation_key": ws,
@@ -154,7 +149,6 @@ func TestInvalidCursorsAndProblemDetail(t *testing.T) {
 	})
 
 	t.Run("cross_tenant_cursor_400", func(t *testing.T) {
-		declareAutomationKey(t, "e2e.api.cross_tenant_cursor_rejected")
 		other := provisionTenant(t, mux, "page2-"+uuid.NewString()[:8])
 		page := mustJSON(t, mux, http.MethodGet, "/v1/projects/PGE/test-cases?limit=1", admin.Secret, nil)
 		if page.Code != http.StatusOK {

@@ -347,7 +347,7 @@ func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
 
 func TestImmutabilityTriggersBlockPrivilegedMutation(t *testing.T) {
 	// Migration 013: triggers reject UPDATE/DELETE even for roles that bypass grants.
-	declareAutomationKey(t, "e2e.storage.immutability_triggers_audit_revisions_tokens")
+	// Helper coverage for TC-TMS-67/68 (no separate catalog automation_key).
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
