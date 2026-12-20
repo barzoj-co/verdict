@@ -449,6 +449,62 @@ func TestCIIngestJUnitRobotUnmappedAndLimits(t *testing.T) {
 		}
 	})
 
+	t.Run("finish_false_when_zero_valid_entries", func(t *testing.T) {
+		// All cases skipped (missing name) → 0 stored entries; finish must stay false.
+		xml := `<testsuites><testsuite>
+			<testcase classname="pkg.Class" time="0.01"><failure message="nameless"/></testcase>
+			<testcase classname="pkg.Class"><skipped message="also nameless"/></testcase>
+		</testsuite></testsuites>`
+		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests", ciTok.Secret, map[string]any{
+			"format": "junit", "xml": xml, "name": "zero-valid-finish", "finish": true,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("ingest: %d %s", rec.Code, rec.Body.String())
+		}
+		var resp ingestResp
+		mustDecode(t, rec.Body, &resp)
+		if resp.Finished || resp.MatchedCount != 0 || resp.UnmappedCount != 0 {
+			t.Fatalf("expected unfinished empty ingest: %+v", resp)
+		}
+		if resp.RunID == "" {
+			t.Fatal("expected run id")
+		}
+		got := mustJSON(t, mux, http.MethodGet, "/v1/runs/"+resp.RunID, roTok.Secret, nil)
+		if got.Code != http.StatusOK {
+			t.Fatalf("get run: %d %s", got.Code, got.Body.String())
+		}
+		var run struct {
+			Status string `json:"status"`
+		}
+		mustDecode(t, got.Body, &run)
+		if run.Status != "running" {
+			t.Fatalf("run status: %+v", run)
+		}
+	})
+
+	t.Run("invalid_format_and_key_rule_400_with_non_fatal", func(t *testing.T) {
+		badFormat := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests?non_fatal=true", ciTok.Secret, map[string]any{
+			"format": "tap", "xml": `<testsuites><testsuite><testcase name="x"/></testsuite></testsuites>`,
+		})
+		if badFormat.Code != http.StatusBadRequest {
+			t.Fatalf("invalid format: got %d %s", badFormat.Code, badFormat.Body.String())
+		}
+		badRule := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests?non_fatal=true", ciTok.Secret, map[string]any{
+			"format": "junit", "key_rule": "classname_only",
+			"xml": `<testsuites><testsuite><testcase classname="a" name="b"/></testsuite></testsuites>`,
+		})
+		if badRule.Code != http.StatusBadRequest {
+			t.Fatalf("invalid key_rule: got %d %s", badRule.Code, badRule.Body.String())
+		}
+		robotXML := `<?xml version="1.0"?><robot><suite name="Root"><test name="T"><status status="PASS"/></test></suite></robot>`
+		badRobotRule := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests?non_fatal=true", ciTok.Secret, map[string]any{
+			"format": "robot", "key_rule": "classname_only", "xml": robotXML,
+		})
+		if badRobotRule.Code != http.StatusBadRequest {
+			t.Fatalf("invalid key_rule with robot: got %d %s", badRobotRule.Code, badRobotRule.Body.String())
+		}
+	})
+
 	t.Run("cross_tenant_and_unmapped_immutability", func(t *testing.T) {
 		xml := `<testsuites><testsuite><testcase classname="ghost" name="iso"><failure message="x"/></testcase></testsuite></testsuites>`
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/ingests", ciTok.Secret, map[string]any{

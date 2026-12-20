@@ -151,23 +151,24 @@ Resubmission for the same `(run_id, case_id)` inserts a new row with `is_current
 
 ### Endpoints (`REQ-ING-001`..`007`)
 
-- `POST /v1/projects/{projectKey}/ingests` — one-shot: create a `source=ci` **project-scoped** run and ingest the report in one transaction (a persistence failure rolls back the run). Optional body metadata: `name`, `branch`, `commit_sha`, `release`, `pipeline_url`, `finish`. Query `non_fatal` defaults to **true**.
+- `POST /v1/projects/{projectKey}/ingests` — one-shot: create a `source=ci` **project-scoped** run and ingest the report **atomically** in one tenant transaction (create + frozen snapshot + matched/unmapped rows + audit). Persistence failure rolls back the empty run so retries never leave orphans. Optional body metadata: `name`, `branch`, `commit_sha`, `release`, `pipeline_url`, `finish`. Query `non_fatal` defaults to **true**.
 - `POST /v1/runs/{runId}/ingests` — append a report to an existing run. Query `non_fatal` defaults to **false**.
 - `GET /v1/runs/{runId}/unmapped-results` — cursor-paginated unmapped entries (`include_superseded` optional)
 
-Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), optional `key_rule` (`classname_name` default | `name`) for JUnit, optional `finish`. Invalid `format` or `key_rule` always return **400**, including when `non_fatal=true` and when the project or run is unknown. XML encoding declarations are ignored because the JSON `xml` string is already UTF-8. `finish` closes the run only when the ingest stored or retained at least one current entry.
+Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), optional `key_rule` (`classname_name` default | `name`; applied for JUnit, ignored for Robot, but any other value is always **400**), optional `finish`. Invalid `format` or `key_rule` is validated before project/run lookup, so an unknown target still returns **400**.
 
 ### Mapping
 
-- **JUnit** (`REQ-ING-001`): accepts both `<testsuites><testsuite><testcase>` and root `<testsuite><testcase>` (Playwright, Maestro, Gradle, XCTest, Go/gotestsum, pytest variants). Default `automation_key` is `classname.name` when `classname` is non-empty, else `name` (`key_rule=name` always uses `name`). Status: `<error>` → `error`, `<failure>` → `failed`, `<skipped>` → `skipped`, else `passed`. Duration from `time` (seconds → `duration_ms`); failure/error message+body stored as `error_message`.
-- **Robot** (`REQ-ING-002`): `<robot>` → nested `<suite>` → `<test>` → `<status status="PASS|FAIL|SKIP">`. Long name `Root.Sub.TestName` is the `automation_key`. PASS/FAIL/SKIP → passed/failed/skipped.
+- **JUnit** (`REQ-ING-001`): accepts both `<testsuites><testsuite><testcase>` and root `<testsuite><testcase>` (Playwright, Maestro, Gradle, XCTest, Go/gotestsum, pytest variants). Default `automation_key` is `classname.name` when `classname` is non-empty, else `name` (`key_rule=name` always uses `name`). Status: `<error>` → `error`, `<failure>` → `failed`, `<skipped>` → `skipped`, else `passed`. Duration from `time` (seconds → `duration_ms`); failure/error message+body stored as `error_message`. Declared XML charsets (`ISO-8859-1`, `windows-1252`, `UTF-16`, …) are accepted as a passthrough because the JSON request body is already UTF-8.
+- **Robot** (`REQ-ING-002`): `<robot>` → nested `<suite>` → `<test>` → `<status status="PASS|FAIL|SKIP">`. Long name `Root.Sub.TestName` is the `automation_key`. PASS/FAIL/SKIP → passed/failed/skipped. Same charset passthrough as JUnit.
 - Matched keys resolve against `test_run_expected_cases.automation_key` for the run (never auto-creates cases). Unknown keys go to `unmapped_results` (`REQ-ING-003`).
 
 ### Duplicates, idempotency, non-fatal CI, limits
 
 - Duplicate `automation_key` values within one report collapse to one row: worst status wins (`error` > `failed` > `blocked` > `skipped` > `passed`) with `duplicate=true` and `occurrence_count=N` on both `test_results` and `unmapped_results` (`REQ-ING-004`).
 - Re-ingesting an identical payload into the same run is idempotent on `(run, case)` and `(run, unmapped automation_key)`: unchanged current rows are skipped so current matched/unmapped counts stay stable (`REQ-ING-005`). Each attempt still appends a `ci_ingests` row and `ci_ingest.create` audit.
-- With `non_fatal=true`, malformed XML, XXE/DTD rejection, partially invalid reports (valid entries still stored; skipped entries become `warnings`), and unknown project/run return **200** with structured `errors`/`warnings`. Request validation (`format`, `key_rule`) always returns **400**. Auth failures remain **401**/**403**. Oversized payloads always return **413** and store nothing (`REQ-ING-006`, `REQ-ING-007`).
+- `finish=true` marks the run finished (`finished_at`, `status=finished`, response `finished=true`) only when the ingest stored at least one matched or unmapped entry, or when an idempotent re-ingest finds valid entries already present as unchanged current rows. Reports whose entries were all skipped/invalid leave the run `running` and return `finished=false`.
+- With `non_fatal=true`, malformed XML, XXE/DTD rejection, partially invalid reports (valid entries still stored; skipped entries become `warnings`), and unknown project/run return **200** with structured `errors`/`warnings`. Unsupported `format` / `key_rule` are request validation errors and always return **400**, even when `non_fatal=true` and even when the project or run is unknown. Auth failures remain **401**/**403**. Oversized payloads always return **413** and store nothing (`REQ-ING-006`, `REQ-ING-007`).
 - Max XML string size defaults to **10 MiB**, overridable via `VERDICT_INGEST_MAX_BYTES` / `PublicAPI.IngestMaxBytes` (tests may set a small limit). Payloads containing `<!DOCTYPE` or `<!ENTITY` are rejected without entity expansion.
 
 ### Storage

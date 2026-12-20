@@ -1315,14 +1315,14 @@ model IngestReportRequest {
 @post
 @operationId("ingestProjectReport")
 @summary("One-shot CI ingest into a new project run")
-@doc("Create a source=ci project-scoped run and ingest a JUnit or Robot Framework report in one transaction (REQ-ING-001/002). A persistence failure rolls back the new run. Matched automation_keys update frozen snapshot results; unknown keys go to unmapped_results and never create cases (REQ-ING-003). Duplicate keys in one report collapse with worst-status-wins (REQ-ING-004). Re-ingest into the same run is idempotent on unchanged current rows (REQ-ING-005). When non_fatal is true (default for this one-shot endpoint), malformed XML, XXE/DTD payloads, partially invalid reports, or an unknown project return 200 with structured errors/warnings while still storing all valid entries; auth failures remain 401/403 (REQ-ING-006). Invalid format or key_rule always return 400. Payloads over the configured max size return 413 and store nothing (REQ-ING-007). XML encoding declarations are ignored because the JSON xml string is already UTF-8. Requires ci:ingest, agent:rw, or admin (agent:ro → 403). reporter is derived from the token.")
+@doc("Create a source=ci project-scoped run and ingest a JUnit or Robot Framework report in one transaction (REQ-ING-001/002). A persistence failure rolls back the new run. Matched automation_keys update frozen snapshot results; unknown keys go to unmapped_results and never create cases (REQ-ING-003). Duplicate keys in one report collapse with worst-status-wins (REQ-ING-004). Re-ingest into the same run is idempotent on unchanged current rows (REQ-ING-005). When non_fatal is true (default for this one-shot endpoint), malformed XML, XXE/DTD payloads, partially invalid reports, or an unknown project return 200 with structured errors/warnings while still storing all valid entries; auth failures remain 401/403 (REQ-ING-006). Invalid format or key_rule always return 400, including when the project is unknown. Payloads over the configured max size return 413 and store nothing (REQ-ING-007). XML encoding declarations are ignored because the JSON xml string is already UTF-8. Requires ci:ingest, agent:rw, or admin (agent:ro → 403). reporter is derived from the token.")
 op ingestProjectReport(
   @path
   @doc("Project key.")
   projectKey: ProjectKey,
 
   @query
-  @doc("When true (default), report/parse errors are non-fatal and return 200 with an errors/warnings summary. When false, malformed/XXE/unknown project use 400/404. Invalid format or key_rule always return 400. Oversized payloads always return 413. Auth failures always return 401/403.")
+  @doc("When true (default), report/parse errors are non-fatal and return 200 with an errors/warnings summary. When false, malformed/XXE/unknown project use 400/404. Invalid format or key_rule always return 400, including when the project is unknown. Oversized payloads always return 413. Auth failures always return 401/403.")
   non_fatal?: boolean,
 
   @body body: IngestReportRequest,

@@ -57,6 +57,8 @@ func (s *RunService) IngestProjectReport(ctx context.Context, p *auth.Principal,
 	if err := s.checkPayloadSize(in); err != nil {
 		return nil, err
 	}
+	// Request validation runs before project lookup so unknown targets still
+	// return 400 for unsupported format / key_rule, including in non-fatal mode.
 	if err := validateIngestOptions(in); err != nil {
 		return nil, err
 	}
@@ -91,7 +93,39 @@ func (s *RunService) IngestProjectReport(ctx context.Context, p *auth.Principal,
 	if n := trimOpt(in.Name); n != nil {
 		name = *n
 	}
-	return s.applyProjectIngest(ctx, p, proj, name, parsed, in)
+
+	// Atomic create+ingest so a persistence failure never leaves an empty source=ci run.
+	runIn := postgres.CreateTestRunInput{
+		ProjectID:   proj.ID,
+		Name:        name,
+		Source:      "ci",
+		ScopeKind:   "project",
+		ScopeFilter: map[string]any{},
+		Branch:      trimOpt(in.Branch),
+		CommitSHA:   trimOpt(in.CommitSHA),
+		Release:     trimOpt(in.Release),
+		PipelineURL: trimOpt(in.PipelineURL),
+	}
+	storeIn := postgres.IngestReportInput{
+		Format:    out.Format,
+		Payload:   []byte(in.XML),
+		Entries:   toStoreEntries(parsed),
+		Reporter:  reporterFromPrincipal(p),
+		Actor:     p.Name,
+		ActorType: string(p.ActorType),
+		Finish:    in.Finish,
+	}
+	run, res, err := s.Store.CreateTestRunAndIngestReport(ctx, p.TenantID, runIn, storeIn, p.Name, string(p.ActorType))
+	if err != nil {
+		return nil, mapRunStoreErr(err)
+	}
+	id := run.ID
+	out.RunID = &id
+	out.MatchedCount = res.MatchedCount
+	out.UnmappedCount = res.UnmappedCount
+	out.UnchangedCount = res.UnchangedCount
+	out.Finished = res.Finished
+	return out, nil
 }
 
 // IngestRunReport appends a report to an existing run.
@@ -103,6 +137,8 @@ func (s *RunService) IngestRunReport(ctx context.Context, p *auth.Principal, run
 	if err := s.checkPayloadSize(in); err != nil {
 		return nil, err
 	}
+	// Request validation runs before run lookup so unknown targets still
+	// return 400 for unsupported format / key_rule, including in non-fatal mode.
 	if err := validateIngestOptions(in); err != nil {
 		return nil, err
 	}
@@ -177,15 +213,14 @@ func effectiveMax(maxBytes int64) int64 {
 
 func validateIngestOptions(in IngestReportInput) error {
 	format := strings.ToLower(strings.TrimSpace(in.Format))
+	switch strings.TrimSpace(in.KeyRule) {
+	case "", string(ingest.KeyRuleClassnameName), string(ingest.KeyRuleName):
+		// Robot ignores the value, but unsupported key_rule values are still 400.
+	default:
+		return fmt.Errorf("%w: invalid key_rule", ErrInvalid)
+	}
 	switch format {
-	case "junit":
-		switch strings.TrimSpace(in.KeyRule) {
-		case "", string(ingest.KeyRuleClassnameName), string(ingest.KeyRuleName):
-			return nil
-		default:
-			return fmt.Errorf("%w: invalid key_rule", ErrInvalid)
-		}
-	case "robot":
+	case "junit", "robot":
 		return nil
 	default:
 		return fmt.Errorf("%w: format must be junit or robot", ErrInvalid)
@@ -209,21 +244,42 @@ func (s *RunService) parseReport(in IngestReportInput) (*ingest.ParseResult, err
 }
 
 func (s *RunService) mapParseErr(out *IngestReportOutcome, nonFatal bool, err error) (*IngestReportOutcome, error) {
+	// Unsupported format / key_rule are request validation errors (HTTP 400),
+	// never softened by non_fatal.
+	if errors.Is(err, ErrInvalid) {
+		return nil, err
+	}
 	code := "malformed_xml"
 	switch {
 	case errors.Is(err, ingest.ErrXXE):
 		code = "xxe_rejected"
 	case errors.Is(err, ingest.ErrMalformed):
 		code = "malformed_xml"
-	case errors.Is(err, ErrInvalid):
-		// Request validation (format / key_rule) is always 400, even in non-fatal CI mode.
-		return nil, err
 	}
 	if nonFatal {
 		out.Errors = append(out.Errors, IngestIssue{Code: code, Message: err.Error()})
 		return out, nil
 	}
 	return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+}
+
+func toStoreEntries(parsed *ingest.ParseResult) []postgres.IngestEntry {
+	if parsed == nil {
+		return nil
+	}
+	entries := make([]postgres.IngestEntry, 0, len(parsed.Entries))
+	for _, e := range parsed.Entries {
+		entries = append(entries, postgres.IngestEntry{
+			AutomationKey:   e.AutomationKey,
+			RawName:         e.RawName,
+			Status:          e.Status,
+			DurationMs:      e.DurationMs,
+			ErrorMessage:    e.ErrorMessage,
+			Duplicate:       e.Duplicate,
+			OccurrenceCount: e.OccurrenceCount,
+		})
+	}
+	return entries
 }
 
 func parseWarnings(parsed *ingest.ParseResult) []IngestIssue {
@@ -237,70 +293,34 @@ func parseWarnings(parsed *ingest.ParseResult) []IngestIssue {
 	return out
 }
 
-func (s *RunService) applyProjectIngest(ctx context.Context, p *auth.Principal, proj *postgres.Project, name string, parsed *ingest.ParseResult, in IngestReportInput) (*IngestReportOutcome, error) {
-	storeIn := ingestStoreInput(p, parsed, in)
-	run, res, err := s.Store.CreateCIRunAndIngest(ctx, p.TenantID, postgres.CreateTestRunInput{
-		ProjectID:   proj.ID,
-		Name:        name,
-		Source:      "ci",
-		ScopeKind:   "project",
-		ScopeFilter: map[string]any{},
-		Branch:      trimOpt(in.Branch),
-		CommitSHA:   trimOpt(in.CommitSHA),
-		Release:     trimOpt(in.Release),
-		PipelineURL: trimOpt(in.PipelineURL),
-	}, p.Name, string(p.ActorType), storeIn)
-	if err != nil {
-		return nil, mapRunStoreErr(err)
+func (s *RunService) applyIngest(ctx context.Context, p *auth.Principal, run *postgres.TestRun, parsed *ingest.ParseResult, in IngestReportInput) (*IngestReportOutcome, error) {
+	out := &IngestReportOutcome{
+		ProjectKey: run.ProjectKey,
+		Format:     strings.ToLower(strings.TrimSpace(in.Format)),
+		Warnings:   parseWarnings(parsed),
+		Errors:     []IngestIssue{},
 	}
-	return ingestOutcome(run, parsed, in, res), nil
-}
+	id := run.ID
+	out.RunID = &id
 
-func ingestStoreInput(p *auth.Principal, parsed *ingest.ParseResult, in IngestReportInput) postgres.IngestReportInput {
-	entries := make([]postgres.IngestEntry, 0, len(parsed.Entries))
-	for _, e := range parsed.Entries {
-		entries = append(entries, postgres.IngestEntry{
-			AutomationKey:   e.AutomationKey,
-			RawName:         e.RawName,
-			Status:          e.Status,
-			DurationMs:      e.DurationMs,
-			ErrorMessage:    e.ErrorMessage,
-			Duplicate:       e.Duplicate,
-			OccurrenceCount: e.OccurrenceCount,
-		})
-	}
-	return postgres.IngestReportInput{
-		Format:    strings.ToLower(strings.TrimSpace(in.Format)),
+	storeIn := postgres.IngestReportInput{
+		RunID:     run.ID,
+		Format:    out.Format,
 		Payload:   []byte(in.XML),
-		Entries:   entries,
+		Entries:   toStoreEntries(parsed),
 		Reporter:  reporterFromPrincipal(p),
 		Actor:     p.Name,
 		ActorType: string(p.ActorType),
 		Finish:    in.Finish,
 	}
-}
 
-func ingestOutcome(run *postgres.TestRun, parsed *ingest.ParseResult, in IngestReportInput, res *postgres.IngestReportResult) *IngestReportOutcome {
-	id := run.ID
-	return &IngestReportOutcome{
-		RunID:          &id,
-		ProjectKey:     run.ProjectKey,
-		Format:         strings.ToLower(strings.TrimSpace(in.Format)),
-		MatchedCount:   res.MatchedCount,
-		UnmappedCount:  res.UnmappedCount,
-		UnchangedCount: res.UnchangedCount,
-		Finished:       res.Finished,
-		Warnings:       parseWarnings(parsed),
-		Errors:         []IngestIssue{},
-	}
-}
-
-func (s *RunService) applyIngest(ctx context.Context, p *auth.Principal, run *postgres.TestRun, parsed *ingest.ParseResult, in IngestReportInput) (*IngestReportOutcome, error) {
-	storeIn := ingestStoreInput(p, parsed, in)
-	storeIn.RunID = run.ID
 	res, err := s.Store.IngestReport(ctx, p.TenantID, storeIn)
 	if err != nil {
 		return nil, mapRunStoreErr(err)
 	}
-	return ingestOutcome(run, parsed, in, res), nil
+	out.MatchedCount = res.MatchedCount
+	out.UnmappedCount = res.UnmappedCount
+	out.UnchangedCount = res.UnchangedCount
+	out.Finished = res.Finished
+	return out, nil
 }

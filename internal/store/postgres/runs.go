@@ -133,11 +133,12 @@ var validResultStatuses = map[string]struct{}{
 func (s *Store) CreateTestRun(ctx context.Context, tenantID uuid.UUID, in CreateTestRunInput, actor, actorType string) (*TestRun, error) {
 	var out TestRun
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		runID, err := insertTestRun(ctx, tx, tenantID, in, actor, actorType)
+		run, err := createTestRunTx(ctx, tx, tenantID, in, actor, actorType)
 		if err != nil {
 			return err
 		}
-		return loadTestRun(ctx, tx, tenantID, runID, &out)
+		out = *run
+		return nil
 	})
 	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidRef) {
 		return nil, err
@@ -148,26 +149,27 @@ func (s *Store) CreateTestRun(ctx context.Context, tenantID uuid.UUID, in Create
 	return &out, nil
 }
 
-func insertTestRun(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in CreateTestRunInput, actor, actorType string) (uuid.UUID, error) {
+func createTestRunTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in CreateTestRunInput, actor, actorType string) (*TestRun, error) {
 	if err := lockLiveProject(ctx, tx, in.ProjectID); err != nil {
-		return uuid.Nil, err
+		return nil, err
 	}
 	var liveKey string
 	if err := tx.QueryRow(ctx, `SELECT key FROM projects WHERE id = $1 AND deleted_at IS NULL`, in.ProjectID).Scan(&liveKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return uuid.Nil, ErrNotFound
+			return nil, ErrNotFound
 		}
-		return uuid.Nil, err
+		return nil, err
 	}
+	_ = liveKey
 
 	cases, err := resolveRunScopeCases(ctx, tx, in)
 	if err != nil {
-		return uuid.Nil, err
+		return nil, err
 	}
 
 	filterJSON, err := json.Marshal(in.ScopeFilter)
 	if err != nil {
-		return uuid.Nil, err
+		return nil, err
 	}
 	if in.ScopeFilter == nil {
 		filterJSON = []byte(`{}`)
@@ -187,14 +189,15 @@ func insertTestRun(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in Create
 				$6, $7, $8, $9, $10, $11::jsonb,
 				now(), $12
 			)
-			RETURNING id`,
+			RETURNING id, started_at`,
 		tenantID, in.ProjectID, suiteID, in.Name, in.Source,
 		in.Branch, in.CommitSHA, in.Release, in.PipelineURL,
 		in.ScopeKind, string(filterJSON), actor,
 	)
 	var runID uuid.UUID
-	if err := row.Scan(&runID); err != nil {
-		return uuid.Nil, err
+	var startedAt time.Time
+	if err := row.Scan(&runID, &startedAt); err != nil {
+		return nil, err
 	}
 
 	for _, c := range cases {
@@ -204,7 +207,7 @@ func insertTestRun(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in Create
 				) VALUES ($1, $2, $3, $4, $5, $6)`,
 			tenantID, runID, c.id, c.code, c.revision, c.automationKey,
 		); err != nil {
-			return uuid.Nil, err
+			return nil, err
 		}
 	}
 
@@ -214,9 +217,14 @@ func insertTestRun(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in Create
 		"expected":   len(cases),
 		"source":     in.Source,
 	}); err != nil {
-		return uuid.Nil, err
+		return nil, err
 	}
-	return runID, nil
+
+	var out TestRun
+	if err := loadTestRun(ctx, tx, tenantID, runID, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 type scopedCase struct {

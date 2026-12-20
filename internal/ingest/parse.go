@@ -337,9 +337,11 @@ func secondsToMs(raw string) (int64, bool) {
 	return int64(f * 1000), true
 }
 
-func charsetReader(_ string, input io.Reader) (io.Reader, error) {
-	// Ingest XML arrives as a JSON string, so the bytes are already UTF-8.
-	// Ignore the declared encoding rather than rejecting ISO-8859-1 / UTF-16 declarations.
+func charsetReader(charset string, input io.Reader) (io.Reader, error) {
+	// Ingest XML arrives as a JSON string, so the decoder already holds UTF-8
+	// bytes regardless of any encoding= declaration in the XML prologue.
+	// Accept declared charsets as a passthrough rather than rejecting them.
+	_ = charset
 	return input, nil
 }
 

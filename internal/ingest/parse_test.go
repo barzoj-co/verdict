@@ -154,4 +154,39 @@ func TestRejectXXEAndOversize(t *testing.T) {
 	}
 }
 
+func TestDeclaredCharsetPassthroughAfterUTF8Decode(t *testing.T) {
+	charsets := []string{"ISO-8859-1", "windows-1252", "UTF-16"}
+	for _, enc := range charsets {
+		junit := []byte(`<?xml version="1.0" encoding="` + enc + `"?>
+<testsuites><testsuite><testcase classname="pkg.Class" name="ok" time="0.1"/></testsuite></testsuites>`)
+		res, err := ingest.ParseJUnit(junit, ingest.KeyRuleClassnameName)
+		if err != nil {
+			t.Fatalf("junit encoding=%s: %v", enc, err)
+		}
+		if len(res.Entries) != 1 || res.Entries[0].AutomationKey != "pkg.Class.ok" {
+			t.Fatalf("junit encoding=%s entries: %+v", enc, res.Entries)
+		}
+
+		robot := []byte(`<?xml version="1.0" encoding="` + enc + `"?>
+<robot>
+  <suite name="Root">
+    <test name="Login"><status status="PASS" elapsed="0.01"/></test>
+  </suite>
+</robot>`)
+		rres, err := ingest.ParseRobot(robot)
+		if err != nil {
+			t.Fatalf("robot encoding=%s: %v", enc, err)
+		}
+		if len(rres.Entries) != 1 || rres.Entries[0].AutomationKey != "Root.Login" {
+			t.Fatalf("robot encoding=%s entries: %+v", enc, rres.Entries)
+		}
+	}
+
+	// XXE / DTD rejection must still win over charset passthrough.
+	xxe := []byte(`<?xml version="1.0" encoding="ISO-8859-1"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><testsuites><testsuite><testcase name="x"/></testsuite></testsuites>`)
+	if _, err := ingest.ParseJUnit(xxe, ""); err == nil {
+		t.Fatal("expected XXE rejection with declared charset")
+	}
+}
+
 func strPtr(s string) *string { return &s }

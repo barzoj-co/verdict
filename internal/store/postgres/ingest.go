@@ -71,11 +71,52 @@ type ListUnmappedResultsParams struct {
 	Cursor            string
 }
 
+// CreateTestRunAndIngestReport creates a CI run (with frozen snapshot) and ingests
+// report entries in a single tenant transaction. On any persistence error the whole
+// unit rolls back so retries never leave an orphan empty source=ci run.
+func (s *Store) CreateTestRunAndIngestReport(
+	ctx context.Context,
+	tenantID uuid.UUID,
+	runIn CreateTestRunInput,
+	ingestIn IngestReportInput,
+	actor, actorType string,
+) (*TestRun, *IngestReportResult, error) {
+	if err := validateIngestFormat(ingestIn.Format); err != nil {
+		return nil, nil, err
+	}
+	sum := sha256.Sum256(ingestIn.Payload)
+	payloadHash := hex.EncodeToString(sum[:])
+
+	var runOut TestRun
+	var ingestOut IngestReportResult
+	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		run, err := createTestRunTx(ctx, tx, tenantID, runIn, actor, actorType)
+		if err != nil {
+			return err
+		}
+		runOut = *run
+		ingestIn.RunID = run.ID
+		res, err := ingestReportTx(ctx, tx, tenantID, ingestIn, payloadHash)
+		if err != nil {
+			return err
+		}
+		ingestOut = *res
+		return nil
+	})
+	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidResultStatus) || errors.Is(err, ErrInvalidRef) {
+		return nil, nil, err
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("postgres: create test run and ingest: %w", err)
+	}
+	return &runOut, &ingestOut, nil
+}
+
 // IngestReport applies collapsed report entries into matched results and unmapped rows.
 // Identical current revisions are left unchanged (idempotent re-ingest).
 func (s *Store) IngestReport(ctx context.Context, tenantID uuid.UUID, in IngestReportInput) (*IngestReportResult, error) {
-	if in.Format != "junit" && in.Format != "robot" {
-		return nil, fmt.Errorf("%w: invalid ingest format", ErrInvalidRef)
+	if err := validateIngestFormat(in.Format); err != nil {
+		return nil, err
 	}
 	sum := sha256.Sum256(in.Payload)
 	payloadHash := hex.EncodeToString(sum[:])
@@ -98,37 +139,11 @@ func (s *Store) IngestReport(ctx context.Context, tenantID uuid.UUID, in IngestR
 	return &out, nil
 }
 
-// CreateCIRunAndIngest creates a source=ci run and stores the report in one transaction.
-// A persistence failure rolls back the run so a retry does not leave an empty snapshot.
-func (s *Store) CreateCIRunAndIngest(ctx context.Context, tenantID uuid.UUID, runIn CreateTestRunInput, actor, actorType string, in IngestReportInput) (*TestRun, *IngestReportResult, error) {
-	if in.Format != "junit" && in.Format != "robot" {
-		return nil, nil, fmt.Errorf("%w: invalid ingest format", ErrInvalidRef)
+func validateIngestFormat(format string) error {
+	if format != "junit" && format != "robot" {
+		return fmt.Errorf("%w: invalid ingest format", ErrInvalidRef)
 	}
-	sum := sha256.Sum256(in.Payload)
-	payloadHash := hex.EncodeToString(sum[:])
-
-	var run TestRun
-	var out IngestReportResult
-	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		runID, err := insertTestRun(ctx, tx, tenantID, runIn, actor, actorType)
-		if err != nil {
-			return err
-		}
-		in.RunID = runID
-		res, err := ingestReportTx(ctx, tx, tenantID, in, payloadHash)
-		if err != nil {
-			return err
-		}
-		out = *res
-		return loadTestRun(ctx, tx, tenantID, runID, &run)
-	})
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidResultStatus) || errors.Is(err, ErrInvalidRef) {
-		return nil, nil, err
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("postgres: create ci run and ingest: %w", err)
-	}
-	return &run, &out, nil
+	return nil
 }
 
 func ingestReportTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in IngestReportInput, payloadHash string) (*IngestReportResult, error) {
@@ -216,9 +231,11 @@ func ingestReportTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, in Inges
 		return nil, err
 	}
 
+	// Finish only when the ingest had at least one valid entry (newly stored or
+	// idempotent unchanged). Reports with only skipped/invalid entries stay running.
+	storedOrPresent := matchedWritten + unmappedWritten + unchanged
 	finished := false
-	// Finish only when this ingest stored or retained at least one entry.
-	if in.Finish && matchedWritten+unmappedWritten+unchanged > 0 {
+	if in.Finish && storedOrPresent > 0 {
 		tag, err := tx.Exec(ctx, `
 				UPDATE test_runs
 				SET status = 'finished', finished_at = COALESCE(finished_at, now())

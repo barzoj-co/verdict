@@ -59,16 +59,33 @@ func TestIngestProjectReportNonFatalAndScopes(t *testing.T) {
 	}
 
 	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
-		Format: "csv", XML: xml, NonFatal: true,
+		Format: "tap", XML: xml, NonFatal: true,
 	})
 	if !errors.Is(err, service.ErrInvalid) {
-		t.Fatalf("invalid format must be 400 even in non-fatal mode: %v", err)
+		t.Fatalf("invalid format with non_fatal: %v", err)
 	}
 	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
-		Format: "junit", XML: xml, KeyRule: "title", NonFatal: true,
+		Format: "junit", KeyRule: "classname_only", XML: xml, NonFatal: true,
 	})
 	if !errors.Is(err, service.ErrInvalid) {
-		t.Fatalf("invalid key_rule must be 400 even in non-fatal mode: %v", err)
+		t.Fatalf("invalid key_rule with non_fatal: %v", err)
+	}
+
+	robotXML := `<robot><suite name="Root"><test name="T"><status status="PASS"/></test></suite></robot>`
+	_, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "robot", KeyRule: "classname_only", XML: robotXML, NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid key_rule with robot+non_fatal: %v", err)
+	}
+	out, err = svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "robot", KeyRule: "classname_name", XML: robotXML, NonFatal: true,
+	})
+	if err != nil {
+		t.Fatalf("valid key_rule ignored for robot: %v", err)
+	}
+	if out == nil {
+		t.Fatal("expected ingest outcome for robot with valid key_rule")
 	}
 
 	_, err = svc.IngestProjectReport(ctx, ci, "MISSING", service.IngestReportInput{
@@ -82,5 +99,24 @@ func TestIngestProjectReportNonFatalAndScopes(t *testing.T) {
 	})
 	if !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("invalid key_rule must precede unknown run: %v", err)
+	}
+}
+
+func TestIngestProjectReportAtomicPersistenceFailure(t *testing.T) {
+	ctx := context.Background()
+	projectID := uuid.New()
+	store := &runFakeStore{
+		project:   &postgres.Project{ID: projectID, Key: "TMS"},
+		run:       &postgres.TestRun{ID: uuid.New(), ProjectID: projectID, ProjectKey: "TMS", Source: "ci", Status: "running"},
+		ingestErr: errors.New("forced persistence failure"),
+	}
+	svc := &service.RunService{Store: store}
+	ci := &auth.Principal{TenantID: uuid.New(), Name: "ci", ActorType: auth.ActorCI, Scopes: []auth.Scope{auth.ScopeCIIngest}}
+	xml := `<testsuites><testsuite><testcase classname="a" name="b"/></testsuite></testsuites>`
+	_, err := svc.IngestProjectReport(ctx, ci, "TMS", service.IngestReportInput{
+		Format: "junit", XML: xml, NonFatal: true,
+	})
+	if err == nil {
+		t.Fatal("expected persistence error")
 	}
 }

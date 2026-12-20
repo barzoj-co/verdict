@@ -23,7 +23,7 @@ type RunStore interface {
 	SubmitTestResults(ctx context.Context, tenantID, runID uuid.UUID, items []postgres.SubmitTestResultInput) ([]postgres.TestResult, error)
 	ListTestResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListTestResultsParams) ([]postgres.TestResult, string, error)
 	IngestReport(ctx context.Context, tenantID uuid.UUID, in postgres.IngestReportInput) (*postgres.IngestReportResult, error)
-	CreateCIRunAndIngest(ctx context.Context, tenantID uuid.UUID, runIn postgres.CreateTestRunInput, actor, actorType string, in postgres.IngestReportInput) (*postgres.TestRun, *postgres.IngestReportResult, error)
+	CreateTestRunAndIngestReport(ctx context.Context, tenantID uuid.UUID, runIn postgres.CreateTestRunInput, ingestIn postgres.IngestReportInput, actor, actorType string) (*postgres.TestRun, *postgres.IngestReportResult, error)
 	ListUnmappedResults(ctx context.Context, tenantID, runID uuid.UUID, p postgres.ListUnmappedResultsParams) ([]postgres.UnmappedResult, string, error)
 }
 

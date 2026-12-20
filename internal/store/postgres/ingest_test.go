@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -129,7 +130,7 @@ func TestIngestReportMatchedUnmappedIdempotent(t *testing.T) {
 	}
 }
 
-func TestCreateCIRunAndIngestRollsBackOnPersistFailure(t *testing.T) {
+func TestIngestFinishRequiresStoredEntries(t *testing.T) {
 	cfg := integrationConfig(t)
 	ctx := context.Background()
 	store, err := postgres.Open(ctx, cfg)
@@ -142,37 +143,158 @@ func TestCreateCIRunAndIngestRollsBackOnPersistFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ten, err := store.OperatorCreateTenant(ctx, "ingr-"+uuid.NewString()[:8], "Ingest", auth.HashSecret(secret), "admin")
+	ten, err := store.OperatorCreateTenant(ctx, "ingf-"+uuid.NewString()[:8], "IngestFinish", auth.HashSecret(secret), "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
 	tenantID := ten.Tenant.ID
-	actor, actorType := "admin", "human"
-
 	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
-		Key: "TMS", Name: "TMS", CreatedBy: actor,
-	}, actor, actorType)
+		Key: "TMS", Name: "TMS", CreatedBy: "admin",
+	}, "admin", "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.CreateTestRun(ctx, tenantID, postgres.CreateTestRunInput{
+		ProjectID: proj.ID, ScopeKind: "project", Name: "empty-finish", Source: "ci",
+	}, "ci", "ci")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	_, _, err = store.CreateCIRunAndIngest(ctx, tenantID, postgres.CreateTestRunInput{
-		ProjectID: proj.ID, ScopeKind: "project", Name: "ci-atomic", Source: "ci",
-	}, "ci", "ci", postgres.IngestReportInput{
-		Format: "junit", Payload: []byte(`bad-status`), Reporter: "ci", Actor: "ci", ActorType: "ci",
-		Entries: []postgres.IngestEntry{
-			{AutomationKey: "ghost.x", RawName: "x", Status: "not-a-status", OccurrenceCount: 1},
-		},
+	res, err := store.IngestReport(ctx, tenantID, postgres.IngestReportInput{
+		RunID: run.ID, Format: "junit", Payload: []byte("empty"), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Finish: true, Entries: nil,
 	})
-	if err == nil {
-		t.Fatal("expected persist failure")
-	}
-
-	runs, _, err := store.ListTestRuns(ctx, tenantID, proj.ID, postgres.ListTestRunsParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(runs) != 0 {
-		t.Fatalf("failed project ingest left %d run(s)", len(runs))
+	if res.Finished {
+		t.Fatal("finish with 0 valid entries must return finished=false")
+	}
+	got, err := store.GetTestRun(ctx, tenantID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "running" || got.FinishedAt != nil {
+		t.Fatalf("run should stay running: %+v", got)
+	}
+}
+
+func TestIngestFinishWithOnlyUnchanged(t *testing.T) {
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "ingu-"+uuid.NewString()[:8], "IngestUnchangedFinish", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "TMS", Name: "TMS", CreatedBy: "admin",
+	}, "admin", "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.CreateTestRun(ctx, tenantID, postgres.CreateTestRunInput{
+		ProjectID: proj.ID, ScopeKind: "project", Name: "unchanged-finish", Source: "ci",
+	}, "ci", "ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []postgres.IngestEntry{
+		{AutomationKey: "ghost.x", RawName: "x", Status: "passed", OccurrenceCount: 1},
+	}
+	first, err := store.IngestReport(ctx, tenantID, postgres.IngestReportInput{
+		RunID: run.ID, Format: "junit", Payload: []byte("payload-1"), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Finish: false, Entries: entries,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Finished || first.UnmappedCount != 1 {
+		t.Fatalf("first ingest: %+v", first)
+	}
+
+	second, err := store.IngestReport(ctx, tenantID, postgres.IngestReportInput{
+		RunID: run.ID, Format: "junit", Payload: []byte("payload-2"), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Finish: true, Entries: entries,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Finished {
+		t.Fatalf("finish with only unchanged must mark finished: %+v", second)
+	}
+	if second.UnchangedCount == 0 || second.MatchedCount != 0 || second.UnmappedCount != 0 {
+		t.Fatalf("expected unchanged-only second ingest: %+v", second)
+	}
+	got, err := store.GetTestRun(ctx, tenantID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "finished" || got.FinishedAt == nil {
+		t.Fatalf("run should be finished: %+v", got)
+	}
+}
+
+func TestCreateTestRunAndIngestReportAtomicRollback(t *testing.T) {
+	cfg := integrationConfig(t)
+	ctx := context.Background()
+	store, err := postgres.Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer store.Close()
+
+	secret, err := auth.GenerateSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ten, err := store.OperatorCreateTenant(ctx, "inga-"+uuid.NewString()[:8], "IngestAtomic", auth.HashSecret(secret), "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tenantID := ten.Tenant.ID
+	proj, err := store.CreateProject(ctx, tenantID, postgres.CreateProjectInput{
+		Key: "TMS", Name: "TMS", CreatedBy: "admin",
+	}, "admin", "human")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = store.CreateTestRunAndIngestReport(ctx, tenantID,
+		postgres.CreateTestRunInput{
+			ProjectID: proj.ID, ScopeKind: "project", Name: "orphan-check", Source: "ci",
+		},
+		postgres.IngestReportInput{
+			Format: "junit", Payload: []byte("bad"), Reporter: "ci", Actor: "ci", ActorType: "ci",
+			Entries: []postgres.IngestEntry{
+				{AutomationKey: "ghost", RawName: "ghost", Status: "not-a-status", OccurrenceCount: 1},
+			},
+		},
+		"ci", "ci",
+	)
+	if !errors.Is(err, postgres.ErrInvalidResultStatus) {
+		t.Fatalf("expected invalid status rollback: %v", err)
+	}
+
+	runs, _, err := store.ListTestRuns(ctx, tenantID, proj.ID, postgres.ListTestRunsParams{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range runs {
+		if r.Name == "orphan-check" {
+			t.Fatalf("orphaned empty run left behind: %+v", r)
+		}
 	}
 }

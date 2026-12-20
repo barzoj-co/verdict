@@ -88,7 +88,7 @@ func (f *runHandlerStore) ListTestResults(context.Context, uuid.UUID, uuid.UUID,
 func (f *runHandlerStore) IngestReport(context.Context, uuid.UUID, postgres.IngestReportInput) (*postgres.IngestReportResult, error) {
 	return &postgres.IngestReportResult{RunID: f.run.ID}, nil
 }
-func (f *runHandlerStore) CreateCIRunAndIngest(_ context.Context, _ uuid.UUID, in postgres.CreateTestRunInput, actor, _ string, _ postgres.IngestReportInput) (*postgres.TestRun, *postgres.IngestReportResult, error) {
+func (f *runHandlerStore) CreateTestRunAndIngestReport(_ context.Context, _ uuid.UUID, in postgres.CreateTestRunInput, _ postgres.IngestReportInput, actor, _ string) (*postgres.TestRun, *postgres.IngestReportResult, error) {
 	out := *f.run
 	out.Name = in.Name
 	out.Source = in.Source
