@@ -2,10 +2,10 @@ package apiencode
 
 import (
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
+	"github.com/barzoj-co/verdict/internal/service"
 )
 
-func MapUnmappedResult(r postgres.UnmappedResult) publicapi.VerdictCommonUnmappedResult {
+func MapUnmappedResult(r service.UnmappedResult) publicapi.VerdictCommonUnmappedResult {
 	occ := r.OccurrenceCount
 	if occ < 1 {
 		occ = 1

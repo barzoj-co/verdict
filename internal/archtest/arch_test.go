@@ -72,13 +72,14 @@ func allowedDriverPath(rel string) bool {
 
 const storePostgresImport = "github.com/barzoj-co/verdict/internal/store/postgres"
 
-// TestHTTPTransportDoesNotImportPostgres keeps HTTP handlers depending on
-// service/apiencode rather than the storage driver (ENG-PRIN-3).
+// TestHTTPTransportDoesNotImportPostgres keeps HTTP handlers and API encoders
+// depending on service rather than the storage driver (ENG-PRIN-3).
 func TestHTTPTransportDoesNotImportPostgres(t *testing.T) {
 	root := repoRoot(t)
 	roots := []string{
 		filepath.Join(root, "internal", "server"),
 		filepath.Join(root, "internal", "transport"),
+		filepath.Join(root, "internal", "apiencode"),
 	}
 	for _, dir := range roots {
 		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -104,7 +105,7 @@ func TestHTTPTransportDoesNotImportPostgres(t *testing.T) {
 			for _, imp := range f.Imports {
 				pathLit := strings.Trim(imp.Path.Value, `"`)
 				if pathLit == storePostgresImport {
-					t.Errorf("%s imports %q; HTTP/MCP transport must use internal/service (and apiencode), not the postgres store", rel, pathLit)
+					t.Errorf("%s imports %q; HTTP/MCP transport and apiencode must use internal/service, not the postgres store", rel, pathLit)
 				}
 			}
 			return nil

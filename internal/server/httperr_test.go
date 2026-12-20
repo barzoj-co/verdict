@@ -39,7 +39,22 @@ func TestMapError(t *testing.T) {
 			detail: "duplicate key",
 		},
 		{name: "precondition", err: service.ErrPrecondition, ok: true, status: 412, title: "Precondition Failed"},
-		{name: "payload too large", err: service.ErrPayloadTooLarge, ok: true, status: 413, title: "Payload Too Large"},
+		{
+			name:   "payload too large bare",
+			err:    service.ErrPayloadTooLarge,
+			ok:     true,
+			status: 413,
+			title:  "Payload Too Large",
+			detail: "payload too large",
+		},
+		{
+			name:   "payload too large with max bytes",
+			err:    fmt.Errorf("%w: max %d bytes", service.ErrPayloadTooLarge, 1048576),
+			ok:     true,
+			status: 413,
+			title:  "Payload Too Large",
+			detail: "max 1048576 bytes",
+		},
 		{
 			name:       "ambiguous providers",
 			err:        &service.AmbiguousProvidersError{Candidates: []string{"jira", "github"}},

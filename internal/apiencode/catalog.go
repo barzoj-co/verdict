@@ -2,10 +2,10 @@ package apiencode
 
 import (
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
+	"github.com/barzoj-co/verdict/internal/service"
 )
 
-func MapTestRun(r postgres.TestRun) publicapi.VerdictCommonTestRun {
+func MapTestRun(r service.TestRun) publicapi.VerdictCommonTestRun {
 	out := publicapi.VerdictCommonTestRun{
 		Id:          r.ID,
 		ProjectId:   r.ProjectID,
@@ -63,7 +63,7 @@ func MapTestRun(r postgres.TestRun) publicapi.VerdictCommonTestRun {
 	return out
 }
 
-func MapTestResult(r postgres.TestResult) publicapi.VerdictCommonTestResult {
+func MapTestResult(r service.TestResult) publicapi.VerdictCommonTestResult {
 	occ := r.OccurrenceCount
 	if occ < 1 {
 		occ = 1
@@ -113,7 +113,7 @@ func MapTestResult(r postgres.TestResult) publicapi.VerdictCommonTestResult {
 	return out
 }
 
-func MapProject(p postgres.Project) publicapi.VerdictCommonProject {
+func MapProject(p service.Project) publicapi.VerdictCommonProject {
 	out := publicapi.VerdictCommonProject{
 		Id:          p.ID,
 		Key:         p.Key,
@@ -129,7 +129,7 @@ func MapProject(p postgres.Project) publicapi.VerdictCommonProject {
 	return out
 }
 
-func MapSuite(s postgres.TestSuite) publicapi.VerdictCommonTestSuite {
+func MapSuite(s service.TestSuite) publicapi.VerdictCommonTestSuite {
 	out := publicapi.VerdictCommonTestSuite{
 		Id:          s.ID,
 		ProjectId:   s.ProjectID,
@@ -151,7 +151,7 @@ func MapSuite(s postgres.TestSuite) publicapi.VerdictCommonTestSuite {
 	return out
 }
 
-func MapTestCase(c postgres.TestCase) publicapi.VerdictCommonTestCase {
+func MapTestCase(c service.TestCase) publicapi.VerdictCommonTestCase {
 	steps := make([]publicapi.VerdictCommonTestStep, 0, len(c.Steps))
 	for _, st := range c.Steps {
 		steps = append(steps, publicapi.VerdictCommonTestStep{Action: st.Action, Expected: st.Expected})
@@ -189,7 +189,7 @@ func MapTestCase(c postgres.TestCase) publicapi.VerdictCommonTestCase {
 	return out
 }
 
-func MapRevision(r postgres.TestCaseRevision) publicapi.VerdictCommonTestCaseRevision {
+func MapRevision(r service.TestCaseRevision) publicapi.VerdictCommonTestCaseRevision {
 	snap := r.Snapshot
 	if snap == nil {
 		snap = map[string]any{}
@@ -205,7 +205,7 @@ func MapRevision(r postgres.TestCaseRevision) publicapi.VerdictCommonTestCaseRev
 	}
 }
 
-func MapUntestedCases(items []postgres.UntestedCase) []publicapi.VerdictCommonUntestedCase {
+func MapUntestedCases(items []service.UntestedCase) []publicapi.VerdictCommonUntestedCase {
 	out := make([]publicapi.VerdictCommonUntestedCase, 0, len(items))
 	for _, u := range items {
 		out = append(out, publicapi.VerdictCommonUntestedCase{
@@ -216,7 +216,7 @@ func MapUntestedCases(items []postgres.UntestedCase) []publicapi.VerdictCommonUn
 	return out
 }
 
-func MapCaseHistoryEntry(e postgres.CaseHistoryEntry) publicapi.VerdictCommonCaseHistoryEntry {
+func MapCaseHistoryEntry(e service.CaseHistoryEntry) publicapi.VerdictCommonCaseHistoryEntry {
 	return publicapi.VerdictCommonCaseHistoryEntry{
 		RunId:      e.RunID,
 		Source:     publicapi.VerdictCommonTestRunSource(e.Source),
@@ -228,7 +228,7 @@ func MapCaseHistoryEntry(e postgres.CaseHistoryEntry) publicapi.VerdictCommonCas
 	}
 }
 
-func MapFailingTestCase(e postgres.FailingTestCase) publicapi.VerdictCommonFailingTestCase {
+func MapFailingTestCase(e service.FailingTestCase) publicapi.VerdictCommonFailingTestCase {
 	return publicapi.VerdictCommonFailingTestCase{
 		CaseId:       e.CaseID,
 		CaseCode:     e.CaseCode,
@@ -240,7 +240,7 @@ func MapFailingTestCase(e postgres.FailingTestCase) publicapi.VerdictCommonFaili
 	}
 }
 
-func MapFlakyTestCase(e postgres.FlakyTestCase) publicapi.VerdictCommonFlakyTestCase {
+func MapFlakyTestCase(e service.FlakyTestCase) publicapi.VerdictCommonFlakyTestCase {
 	statuses := make([]publicapi.VerdictCommonTestResultStatus, 0, len(e.Statuses))
 	for _, st := range e.Statuses {
 		statuses = append(statuses, publicapi.VerdictCommonTestResultStatus(st))

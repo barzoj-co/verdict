@@ -20,6 +20,7 @@ type (
 	TestRun                   = postgres.TestRun
 	TestResult                = postgres.TestResult
 	UnmappedResult            = postgres.UnmappedResult
+	UntestedCase              = postgres.UntestedCase
 	ListTestRunsParams        = postgres.ListTestRunsParams
 	ListTestResultsParams     = postgres.ListTestResultsParams
 	ListUnmappedResultsParams = postgres.ListUnmappedResultsParams
@@ -29,4 +30,6 @@ type (
 	ListCaseHistoryParams     = postgres.ListCaseHistoryParams
 	ListFailingTestsParams    = postgres.ListFailingTestsParams
 	ListFlakyTestsParams      = postgres.ListFlakyTestsParams
+	IssueLink                 = postgres.IssueLink
+	IssueCoverage             = postgres.IssueCoverage
 )

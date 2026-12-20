@@ -74,7 +74,7 @@ func MapError(err error) (Problem, bool) {
 	case errors.Is(err, service.ErrPrecondition):
 		return Problem{Status: 412, Title: "Precondition Failed"}, true
 	case errors.Is(err, service.ErrPayloadTooLarge):
-		return Problem{Status: 413, Title: "Payload Too Large"}, true
+		return Problem{Status: 413, Title: "Payload Too Large", Detail: clientSafeDetail(err)}, true
 	default:
 		return Problem{}, false
 	}
