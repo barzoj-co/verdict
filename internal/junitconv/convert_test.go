@@ -79,11 +79,10 @@ func TestConvertMapsLeafTCAndSkipsParents(t *testing.T) {
 	if !strings.Contains(xmlOut, `name="e2e.TestCIIngestJUnitRobotUnmappedAndLimits.helper_setup"`) {
 		t.Fatalf("missing fallback helper key in XML:\n%s", xmlOut)
 	}
-	if strings.Contains(xmlOut, `name="e2e.TestCIIngestJUnitRobotUnmappedAndLimits"`) &&
-		!strings.Contains(xmlOut, `helper_setup`) {
-		// parent alone should not appear as a case without children marker — parent is skipped
+	// Parent TestCIIngest... is skipped unless it declares an automation_key.
+	if strings.Contains(xmlOut, `name="e2e.TestCIIngestJUnitRobotUnmappedAndLimits"`) {
+		t.Fatalf("parent testcase should not be emitted:\n%s", xmlOut)
 	}
-	// Parent TestCIIngest... should not be emitted as its own case name equal to fallback of parent only
 	if strings.Count(xmlOut, "<testcase ") != 3 {
 		t.Fatalf("expected 3 leaf testcases, got XML:\n%s", xmlOut)
 	}
