@@ -6,12 +6,12 @@ set -euo pipefail
 XML_PATH="${1:-e2e-junit.xml}"
 
 if [[ -z "${VERDICT_API_URL:-}" || -z "${VERDICT_CI_TOKEN:-}" ]]; then
-  echo "ingest: skipped (VERDICT_API_URL / VERDICT_CI_TOKEN not set)"
+  echo "verdict ingest: skipped (VERDICT_API_URL / VERDICT_CI_TOKEN not set)"
   exit 0
 fi
 
 if [[ ! -f "$XML_PATH" ]]; then
-  echo "ingest: skipped (missing $XML_PATH)"
+  echo "verdict ingest: skipped (missing $XML_PATH)"
   exit 0
 fi
 
@@ -54,6 +54,8 @@ with open(out_path, "w", encoding="utf-8") as out:
     json.dump(body, out, ensure_ascii=False)
 PY
 
+# Never print curl transport errors (they include the target host/URL).
+set +e
 HTTP_CODE="$(
   curl -sS -o "$TMP_RESP" -D "$TMP_HDR" -w "%{http_code}" \
     -X POST \
@@ -61,8 +63,15 @@ HTTP_CODE="$(
     -H "Content-Type: application/json" \
     -H "Accept: application/json" \
     --data-binary @"$TMP_BODY" \
-    "$URL" || true
+    "$URL" 2>/dev/null
 )"
+CURL_EXIT=$?
+set -e
+
+if [[ "$CURL_EXIT" -ne 0 ]]; then
+  echo "verdict ingest: transport error (curl exit=${CURL_EXIT})"
+  exit 0
+fi
 
 python3 - "$HTTP_CODE" "$TMP_RESP" <<'PY'
 import json, sys
@@ -86,7 +95,7 @@ try:
 except Exception:
     pass
 print(
-    f"ingest: http={code} matched={matched} unmapped={unmapped} "
+    f"verdict ingest: http={code} matched={matched} unmapped={unmapped} "
     f"unchanged={unchanged} warnings={warnings} errors={errors} finished={str(finished).lower()}"
 )
 PY

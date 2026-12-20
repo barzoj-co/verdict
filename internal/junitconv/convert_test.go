@@ -145,6 +145,122 @@ func TestConvertDeclaredKeyFromGoTestLogPrefix(t *testing.T) {
 	if !strings.Contains(xmlOut, `name="e2e.search.read_your_writes"`) || !strings.Contains(xmlOut, `name="e2e.search.special_characters_safe"`) {
 		t.Fatalf("expected both declared keys:\n%s", xmlOut)
 	}
+	// Multi-key expansion must not double-count suite/root elapsed (0.02+0.03).
+	if !strings.Contains(xmlOut, `time="0.050"`) {
+		t.Fatalf("expected root time 0.050 without multi-key double-count:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, `<testsuite name="github.com/barzoj-co/verdict/test/e2e" tests="3" failures="0" errors="0" skipped="0" time="0.050"`) {
+		t.Fatalf("expected suite time 0.050 without multi-key double-count:\n%s", xmlOut)
+	}
+}
+
+func TestConvertPackageFailMaterializesFailure(t *testing.T) {
+	t.Parallel()
+
+	// Real go test -json shape: package-level output + Action=fail with Test=="".
+	input := strings.Join([]string{
+		`{"Time":"2026-01-01T00:00:00.000Z","Action":"start","Package":"github.com/barzoj-co/verdict/test/e2e"}`,
+		`{"Time":"2026-01-01T00:00:00.010Z","Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Output":"panic: setup failed before any test ran\n"}`,
+		`{"Time":"2026-01-01T00:00:00.020Z","Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Output":"\ngoroutine 1 [running]:\nmain.main()\n"}`,
+		`{"Time":"2026-01-01T00:00:00.050Z","Action":"fail","Package":"github.com/barzoj-co/verdict/test/e2e","Elapsed":0.05}`,
+	}, "\n") + "\n"
+
+	var buf bytes.Buffer
+	if err := Convert(strings.NewReader(input), &buf); err != nil {
+		t.Fatal(err)
+	}
+	xmlOut := buf.String()
+	if !strings.Contains(xmlOut, `name="e2e.ci.package_failure"`) {
+		t.Fatalf("missing package failure case:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, `failures="1"`) {
+		t.Fatalf("expected failures=1:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, "panic: setup failed") {
+		t.Fatalf("expected captured package output in failure body:\n%s", xmlOut)
+	}
+	parsed, err := ingest.ParseJUnit(buf.Bytes(), ingest.KeyRuleName)
+	if err != nil {
+		t.Fatalf("ParseJUnit: %v\nxml:\n%s", err, xmlOut)
+	}
+	if len(parsed.Entries) != 1 || parsed.Entries[0].Status != "failed" {
+		t.Fatalf("ingest package failure: %+v", parsed.Entries)
+	}
+	if parsed.Entries[0].AutomationKey != PackageFailureKey {
+		t.Fatalf("automation key: %q", parsed.Entries[0].AutomationKey)
+	}
+}
+
+func TestConvertBuildFailMaterializesFailure(t *testing.T) {
+	t.Parallel()
+
+	// Real go test -json build-fail / build-output NDJSON (no Test field).
+	input := strings.Join([]string{
+		`{"Time":"2026-01-01T00:00:00.000Z","Action":"build-output","Package":"github.com/barzoj-co/verdict/test/e2e","Output":"# github.com/barzoj-co/verdict/test/e2e\n"}`,
+		`{"Time":"2026-01-01T00:00:00.001Z","Action":"build-output","Package":"github.com/barzoj-co/verdict/test/e2e","Output":"test/e2e/broken_test.go:10:2: undefined: MissingSymbol\n"}`,
+		`{"Time":"2026-01-01T00:00:00.100Z","Action":"build-fail","Package":"github.com/barzoj-co/verdict/test/e2e","Elapsed":0.1}`,
+	}, "\n") + "\n"
+
+	var buf bytes.Buffer
+	if err := Convert(strings.NewReader(input), &buf); err != nil {
+		t.Fatal(err)
+	}
+	xmlOut := buf.String()
+	if !strings.Contains(xmlOut, `name="e2e.ci.build_failure"`) {
+		t.Fatalf("missing build failure case:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, `failures="1"`) || strings.Contains(xmlOut, `tests="0"`) {
+		t.Fatalf("build-fail must not emit empty green JUnit:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, "undefined: MissingSymbol") {
+		t.Fatalf("expected build-output in failure body:\n%s", xmlOut)
+	}
+	parsed, err := ingest.ParseJUnit(buf.Bytes(), ingest.KeyRuleName)
+	if err != nil {
+		t.Fatalf("ParseJUnit: %v\nxml:\n%s", err, xmlOut)
+	}
+	if len(parsed.Entries) != 1 || parsed.Entries[0].Status != "failed" {
+		t.Fatalf("ingest build failure: %+v", parsed.Entries)
+	}
+	if parsed.Entries[0].AutomationKey != BuildFailureKey {
+		t.Fatalf("automation key: %q", parsed.Entries[0].AutomationKey)
+	}
+}
+
+func TestConvertSkipOnlyStream(t *testing.T) {
+	t.Parallel()
+
+	input := strings.Join([]string{
+		`{"Action":"run","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestOptional"}`,
+		`{"Action":"output","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestOptional","Output":"    skip_test.go:12: verdict:automation_key=e2e.ci.optional_feature\n"}`,
+		`{"Action":"skip","Package":"github.com/barzoj-co/verdict/test/e2e","Test":"TestOptional","Elapsed":0.001}`,
+		`{"Action":"pass","Package":"github.com/barzoj-co/verdict/test/e2e","Elapsed":0.002}`,
+	}, "\n") + "\n"
+
+	var buf bytes.Buffer
+	if err := Convert(strings.NewReader(input), &buf); err != nil {
+		t.Fatal(err)
+	}
+	xmlOut := buf.String()
+	if !strings.Contains(xmlOut, `name="e2e.ci.optional_feature"`) {
+		t.Fatalf("missing skipped case:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, "<skipped") {
+		t.Fatalf("expected skipped element:\n%s", xmlOut)
+	}
+	if strings.Contains(xmlOut, "<failure") || strings.Contains(xmlOut, `name="e2e.ci.package_failure"`) {
+		t.Fatalf("skip-only stream must not invent package failures:\n%s", xmlOut)
+	}
+	if !strings.Contains(xmlOut, `failures="0"`) || !strings.Contains(xmlOut, `skipped="1"`) {
+		t.Fatalf("expected failures=0 skipped=1:\n%s", xmlOut)
+	}
+	parsed, err := ingest.ParseJUnit(buf.Bytes(), ingest.KeyRuleName)
+	if err != nil {
+		t.Fatalf("ParseJUnit: %v\nxml:\n%s", err, xmlOut)
+	}
+	if len(parsed.Entries) != 1 || parsed.Entries[0].Status != "skipped" {
+		t.Fatalf("ingest skip status: %+v", parsed.Entries)
+	}
 }
 
 func TestConvertRacePassEventIsFailure(t *testing.T) {

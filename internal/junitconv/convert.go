@@ -15,6 +15,13 @@ import (
 
 const dataRaceMarker = "DATA RACE"
 
+// Synthetic automation_key values for package-level go test failures that
+// otherwise produce an empty (all-green) JUnit document.
+const (
+	PackageFailureKey = "e2e.ci.package_failure"
+	BuildFailureKey   = "e2e.ci.build_failure"
+)
+
 // Event is one line from `go test -json`.
 type Event struct {
 	Time    time.Time
@@ -32,6 +39,14 @@ type testNode struct {
 	elapsed float64
 	status  string // pass|fail|skip
 	seen    bool
+}
+
+// pkgEvent captures package-scoped go test -json events (Test == "").
+type pkgEvent struct {
+	pkg     string
+	output  strings.Builder
+	elapsed float64
+	status  string // fail|build-fail
 }
 
 // Suites is the JUnit document root.
@@ -81,6 +96,7 @@ type Skipped struct {
 func Convert(r io.Reader, w io.Writer) error {
 	nodes := map[string]*testNode{}
 	parents := map[string]struct{}{}
+	pkgEvents := map[string]*pkgEvent{}
 	scanner := bufio.NewScanner(r)
 	// go test output lines can be large (stack traces).
 	scanner.Buffer(make([]byte, 0, 64*1024), 10*1024*1024)
@@ -95,6 +111,7 @@ func Convert(r io.Reader, w io.Writer) error {
 			continue // ignore non-JSON noise
 		}
 		if ev.Test == "" {
+			recordPackageEvent(pkgEvents, ev)
 			continue
 		}
 		key := ev.Package + "\x00" + ev.Test
@@ -122,6 +139,7 @@ func Convert(r io.Reader, w io.Writer) error {
 	}
 
 	byPkg := map[string][]Case{}
+	pkgElapsed := map[string]float64{}
 	var totalElapsed float64
 	for key, n := range nodes {
 		if n.status == "" {
@@ -163,7 +181,43 @@ func Convert(r io.Reader, w io.Writer) error {
 			}
 			byPkg[n.pkg] = append(byPkg[n.pkg], c)
 		}
+		// Count wall time once per Go test even when multiple automation_key
+		// markers expand to multiple JUnit cases.
 		totalElapsed += n.elapsed
+		pkgElapsed[n.pkg] += n.elapsed
+	}
+
+	// Package/build failures with no failing leaf cases must still produce a
+	// red JUnit document (never empty tests=0 failures=0 after a red go test).
+	for _, pe := range pkgEvents {
+		if pe.status != "fail" && pe.status != "build-fail" {
+			continue
+		}
+		if packageHasFailure(byPkg[pe.pkg]) {
+			continue
+		}
+		keyName := PackageFailureKey
+		defaultMsg := "package failed"
+		if pe.status == "build-fail" {
+			keyName = BuildFailureKey
+			defaultMsg = "build failed"
+		}
+		out := pe.output.String()
+		msg, body := failureFromOutput(out)
+		if out == "" || msg == "failed" {
+			msg = defaultMsg
+		}
+		if body == "" {
+			body = defaultMsg
+		}
+		byPkg[pe.pkg] = append(byPkg[pe.pkg], Case{
+			Classname: shortPkg(pe.pkg),
+			Name:      keyName,
+			Time:      fmt.Sprintf("%.3f", pe.elapsed),
+			Failure:   &Failure{Message: msg, Body: body},
+		})
+		totalElapsed += pe.elapsed
+		pkgElapsed[pe.pkg] += pe.elapsed
 	}
 
 	pkgs := make([]string, 0, len(byPkg))
@@ -179,14 +233,10 @@ func Convert(r io.Reader, w io.Writer) error {
 		s := Suite{
 			Name:  p,
 			Tests: len(cases),
-			Time:  "0.000",
+			Time:  fmt.Sprintf("%.3f", pkgElapsed[p]),
 			Cases: cases,
 		}
-		var suiteElapsed float64
 		for _, c := range cases {
-			var t float64
-			_, _ = fmt.Sscanf(c.Time, "%f", &t)
-			suiteElapsed += t
 			if c.Failure != nil {
 				s.Failures++
 			}
@@ -197,7 +247,6 @@ func Convert(r io.Reader, w io.Writer) error {
 				s.Skipped++
 			}
 		}
-		s.Time = fmt.Sprintf("%.3f", suiteElapsed)
 		doc.Suites = append(doc.Suites, s)
 		doc.Tests += s.Tests
 		doc.Failures += s.Failures
@@ -217,6 +266,33 @@ func Convert(r io.Reader, w io.Writer) error {
 		return err
 	}
 	return nil
+}
+
+func recordPackageEvent(pkgEvents map[string]*pkgEvent, ev Event) {
+	if ev.Package == "" {
+		return
+	}
+	pe := pkgEvents[ev.Package]
+	if pe == nil {
+		pe = &pkgEvent{pkg: ev.Package}
+		pkgEvents[ev.Package] = pe
+	}
+	switch ev.Action {
+	case "output", "build-output":
+		pe.output.WriteString(ev.Output)
+	case "fail", "build-fail":
+		pe.status = ev.Action
+		pe.elapsed = ev.Elapsed
+	}
+}
+
+func packageHasFailure(cases []Case) bool {
+	for _, c := range cases {
+		if c.Failure != nil || c.Error != nil {
+			return true
+		}
+	}
+	return false
 }
 
 func ancestorDeclared(nodes map[string]*testNode, pkg, testName string) bool {
