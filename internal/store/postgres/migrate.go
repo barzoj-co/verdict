@@ -14,6 +14,16 @@ import (
 
 // Migrate applies embedded SQL migrations idempotently using the migrator DSN.
 func Migrate(ctx context.Context, migratorDSN string) error {
+	names, err := listMigrationNames()
+	if err != nil {
+		return err
+	}
+	return MigrateNamed(ctx, migratorDSN, names)
+}
+
+// MigrateNamed applies the given embedded migration file names in order.
+// Used by tests that need a partial schema (for example T-00 before 004).
+func MigrateNamed(ctx context.Context, migratorDSN string, names []string) error {
 	pool, err := pgxpool.New(ctx, migratorDSN)
 	if err != nil {
 		return fmt.Errorf("postgres: open migrator pool for migrate: %w", err)
@@ -38,20 +48,6 @@ func Migrate(ctx context.Context, migratorDSN string) error {
 			return fmt.Errorf("postgres: ensure schema_migrations: %w", err)
 		}
 	}
-
-	entries, err := fs.ReadDir(migrations.FS, ".")
-	if err != nil {
-		return fmt.Errorf("postgres: list migrations: %w", err)
-	}
-
-	var names []string
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
-			continue
-		}
-		names = append(names, e.Name())
-	}
-	sort.Strings(names)
 
 	for _, name := range names {
 		var exists bool
@@ -84,4 +80,20 @@ func Migrate(ctx context.Context, migratorDSN string) error {
 		}
 	}
 	return nil
+}
+
+func listMigrationNames() ([]string, error) {
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list migrations: %w", err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	return names, nil
 }

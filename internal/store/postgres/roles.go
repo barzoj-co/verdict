@@ -12,6 +12,7 @@ import (
 // EnsureRoles creates verdict_migrator and verdict_app (non-superuser) and grants CONNECT.
 // Passwords are set only when a role is created. Existing roles are never rewritten on boot.
 // Requires AdminDSN with superuser or CREATEROLE privilege.
+// Installing pg_trgm additionally requires CREATE on the database (typically superuser or owner).
 func EnsureRoles(ctx context.Context, cfg Config) error {
 	if cfg.AdminDSN == "" {
 		return fmt.Errorf("postgres: admin DSN is required to ensure roles")
@@ -94,10 +95,6 @@ func EnsureRoles(ctx context.Context, cfg Config) error {
 	if _, err := pool.Exec(ctx, `GRANT USAGE ON SCHEMA public TO verdict_app`); err != nil {
 		return fmt.Errorf("postgres: grant app schema: %w", err)
 	}
-	// Trusted extensions such as pg_trgm require CREATE on the database.
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CREATE ON DATABASE %s TO verdict_migrator`, pgxQuoteIdent(dbName))); err != nil {
-		return fmt.Errorf("postgres: grant migrator create on database: %w", err)
-	}
 	if err := ensureExtensions(ctx, pool); err != nil {
 		return err
 	}
@@ -124,43 +121,30 @@ func ensureExtensions(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("postgres: check extension pg_trgm: %w", err)
 	}
 	if installed {
-		return grantMigratorCreateIfPresent(ctx, pool)
+		return nil
 	}
 	if _, err := pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS pg_trgm`); err != nil {
 		return fmt.Errorf("postgres: create extension pg_trgm (AdminDSN needs CREATE on the database, typically superuser or database owner): %w", err)
 	}
-	return grantMigratorCreateIfPresent(ctx, pool)
-}
-
-func grantMigratorCreateIfPresent(ctx context.Context, pool *pgxpool.Pool) error {
-	var migratorExists bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'verdict_migrator')`).Scan(&migratorExists); err != nil {
-		return fmt.Errorf("postgres: check migrator role: %w", err)
-	}
-	if !migratorExists {
-		return nil
-	}
-	var dbName string
-	if err := pool.QueryRow(ctx, `SELECT current_database()`).Scan(&dbName); err != nil {
-		return fmt.Errorf("postgres: current database: %w", err)
-	}
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`GRANT CREATE ON DATABASE %s TO verdict_migrator`, pgxQuoteIdent(dbName))); err != nil {
-		return fmt.Errorf("postgres: grant migrator create on database: %w", err)
-	}
 	return nil
 }
 
-func pgTrgmInstalled(ctx context.Context, dsn string) (bool, error) {
+// requireExtensions checks that migrations can proceed without migrator CREATE EXTENSION.
+func requireExtensions(ctx context.Context, dsn string) error {
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		return false, fmt.Errorf("postgres: open pool to check pg_trgm: %w", err)
+		return fmt.Errorf("postgres: open pool to check extensions: %w", err)
 	}
 	defer pool.Close()
+
 	var installed bool
 	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`).Scan(&installed); err != nil {
-		return false, fmt.Errorf("postgres: check extension pg_trgm: %w", err)
+		return fmt.Errorf("postgres: check extension pg_trgm: %w", err)
 	}
-	return installed, nil
+	if !installed {
+		return fmt.Errorf("postgres: extension pg_trgm not installed; set VERDICT_ADMIN_DATABASE_URL so bootstrap can install it")
+	}
+	return nil
 }
 
 func quoteLiteral(v string) string {

@@ -277,6 +277,13 @@ func TestEnsureExtensions(t *testing.T) {
 	}
 }
 
+func TestRequireExtensions(t *testing.T) {
+	t.Parallel()
+	if err := requireExtensions(context.Background(), "postgres://127.0.0.1:1/nope?sslmode=disable"); err == nil {
+		t.Fatal("expected connection failure")
+	}
+}
+
 func TestOpenSingleTenantMode(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
@@ -386,13 +393,16 @@ func TestMigrateDomainSchemaBackfillsLegacyRows(t *testing.T) {
 	}
 	defer adminPool.Close()
 
-	if _, err := adminPool.Exec(ctx, `GRANT CONNECT, CREATE ON DATABASE `+pgxQuoteIdent(dbName)+` TO verdict_migrator`); err != nil {
+	if _, err := adminPool.Exec(ctx, `GRANT CONNECT ON DATABASE `+pgxQuoteIdent(dbName)+` TO verdict_migrator`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := adminPool.Exec(ctx, `GRANT CONNECT ON DATABASE `+pgxQuoteIdent(dbName)+` TO verdict_app`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := adminPool.Exec(ctx, `GRANT CREATE, USAGE ON SCHEMA public TO verdict_migrator`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureExtensions(ctx, adminDSN); err != nil {
 		t.Fatal(err)
 	}
 
@@ -442,13 +452,6 @@ func TestMigrateDomainSchemaBackfillsLegacyRows(t *testing.T) {
 	}
 	if actor != "operator:legacy" {
 		t.Fatalf("actor backfill: got %q", actor)
-	}
-}
-
-func TestPgTrgmInstalledInvalidDSN(t *testing.T) {
-	t.Parallel()
-	if _, err := pgTrgmInstalled(context.Background(), "postgres://127.0.0.1:1/nope?sslmode=disable"); err == nil {
-		t.Fatal("expected connection failure")
 	}
 }
 

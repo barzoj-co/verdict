@@ -1,10 +1,14 @@
 -- T-01: Multi-tenant domain schema, RLS, and append-only grants.
 -- Forward-only: evolves tenants/audit_log from 001 and adds catalog/run tables.
--- Requires pg_trgm (created by EnsureRoles / EnsureExtensions before migrate).
--- verdict_migrator is granted CREATE ON DATABASE so this trusted extension
--- can be installed when the admin path already prepared privileges.
+-- pg_trgm must already be installed by admin bootstrap (EnsureRoles / EnsureExtensions);
+-- migrations run as non-superuser verdict_migrator and must not CREATE EXTENSION.
 
-CREATE EXTENSION IF NOT EXISTS pg_trgm;
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm') THEN
+    RAISE EXCEPTION 'extension pg_trgm is required; install via bootstrap (VERDICT_ADMIN_DATABASE_URL / -bootstrap-roles) before migrating';
+  END IF;
+END $$;
 
 -- ---------------------------------------------------------------------------
 -- Evolve tenants (operator-managed registry)
