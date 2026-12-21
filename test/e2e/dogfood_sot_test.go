@@ -240,8 +240,8 @@ func TestDogfoodSourceOfTruthAndAPIBaseline(t *testing.T) {
 		if err := postgres.EnsureExtensions(ctx, adminDSN); err != nil {
 			t.Fatalf("EnsureExtensions: %v", err)
 		}
-		// Auth-helper migrations (005/006) need verdict_auth / verdict_operator with
-		// schema CREATE on the fresh database (same bootstrap Open() applies).
+		// Helper schema-public DDL migrations need verdict_auth / verdict_operator
+		// with schema CREATE on the fresh database (same bootstrap Open() applies).
 		if err := postgres.EnsureHelperRoles(ctx, adminDSN); err != nil {
 			t.Fatalf("EnsureHelperRoles: %v", err)
 		}

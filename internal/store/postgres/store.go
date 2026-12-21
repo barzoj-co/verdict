@@ -96,8 +96,9 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		if err := Migrate(ctx, cfg.MigratorDSN); err != nil {
 			return err
 		}
-		// Re-run helper grants after migrate so post-005 path revokes CREATE on
-		// public (migrator cannot revoke admin-granted schema privileges).
+		// Re-run helper grants after migrate so CREATE on public is revoked once
+		// every helper schema-public DDL migration is recorded (migrator cannot
+		// revoke admin-granted schema privileges).
 		if cfg.AdminDSN != "" {
 			if err := ensureHelperRolesDSN(ctx, cfg.AdminDSN, cfg.MigratorDSN); err != nil {
 				return err
