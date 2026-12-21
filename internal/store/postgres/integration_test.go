@@ -330,9 +330,10 @@ func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
 		t.Fatalf("EnsureHelperRoles with CREATEROLE admin after grants exist: %v", err)
 	}
 
-	// After 006, helper CREATE is not required even if a helper currently holds
-	// CREATE. A CREATEROLE admin cannot SELECT schema_migrations, so the check
-	// must use the migrator DSN rather than inferring from current privileges.
+	// After every helper schema-public DDL migration is recorded, helper CREATE
+	// is not required even if a helper currently holds CREATE. A CREATEROLE
+	// admin cannot SELECT schema_migrations, so the check must use the migrator
+	// DSN rather than inferring from current privileges.
 	if _, err := adminPool.Exec(ctx, `GRANT CREATE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
 		t.Fatalf("grant helper CREATE: %v", err)
 	}
@@ -341,7 +342,7 @@ func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
 		t.Fatalf("helperRolesNeedSchemaCreate: %v", err)
 	}
 	if needCreate {
-		t.Fatal("expected helper CREATE to be finished after migration 006")
+		t.Fatal("expected helper CREATE to be finished after helper schema-public DDL migrations")
 	}
 	if _, err := adminPool.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM verdict_auth, verdict_operator`); err != nil {
 		t.Fatalf("restore helper CREATE revoke: %v", err)

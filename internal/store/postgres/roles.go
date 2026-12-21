@@ -130,9 +130,9 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool, migratorDSN stri
 			}
 		}
 	}
-	// USAGE is always required. CREATE is needed while auth helper migrations run:
-	// 005 ALTER FUNCTION ... OWNER TO, and 006 SET ROLE + CREATE OR REPLACE.
-	// Do not re-grant CREATE on every boot once that chain has finished.
+	// USAGE is always required. CREATE is needed while any helper schema-public
+	// DDL migration is still pending (OWNER TO / SET ROLE + CREATE OR REPLACE).
+	// Do not re-grant CREATE on every boot once that set has finished.
 	needCreate, err := helperRolesNeedSchemaCreate(ctx, pool, migratorDSN)
 	if err != nil {
 		return err
@@ -157,12 +157,23 @@ func ensureHelperRoles(ctx context.Context, pool *pgxpool.Pool, migratorDSN stri
 	return nil
 }
 
-// helperRolesNeedSchemaCreate is true until the auth-helper migration chain that
-// requires schema CREATE on the helper roles has finished (currently through 006).
+// helperSchemaPublicDDLMigrations lists every forward migration that creates or
+// replaces objects owned by verdict_auth / verdict_operator in schema public.
+// Helpers need CREATE on public while any of these are still pending (PostgreSQL 16
+// requires CREATE even for CREATE OR REPLACE of an existing owned function).
+// Keep this list in sync when adding a helper SET ROLE / OWNER TO migration.
+var helperSchemaPublicDDLMigrations = []string{
+	"005_auth_audit.sql",           // CREATE FUNCTION + ALTER ... OWNER TO helpers
+	"006_auth_audit_lock.sql",      // SET ROLE verdict_operator + CREATE OR REPLACE
+	"015_lookup_active_tokens.sql", // SET ROLE verdict_auth + CREATE OR REPLACE
+}
+
+// helperRolesNeedSchemaCreate is true until every migration in
+// helperSchemaPublicDDLMigrations is recorded in schema_migrations.
 //
 // schema_migrations is owned by verdict_migrator, so a CREATEROLE admin that is
 // not the table owner cannot SELECT it. Detect the table via pg_catalog. If the
-// admin cannot SELECT the version row, read it as the migrator so post-006
+// admin cannot SELECT the version rows, read them as the migrator so post-DDL
 // bootstrap still revokes helper CREATE.
 func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool, migratorDSN string) (bool, error) {
 	var hasTable bool
@@ -180,32 +191,41 @@ func helperRolesNeedSchemaCreate(ctx context.Context, pool *pgxpool.Pool, migrat
 	if !hasTable {
 		return true, nil
 	}
-	applied, err := migration006Applied(ctx, pool)
+	pending, err := helperSchemaPublicDDLPending(ctx, pool)
 	if err == nil {
-		return !applied, nil
+		return pending, nil
 	}
 	if !isInsufficientPrivilege(err) || migratorDSN == "" {
-		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
+		return false, fmt.Errorf("postgres: check helper DDL migrations for CREATE: %w", err)
 	}
 	migratorPool, merr := pgxpool.New(ctx, migratorDSN)
 	if merr != nil {
 		return false, fmt.Errorf("postgres: open migrator pool for helper CREATE: %w", merr)
 	}
 	defer migratorPool.Close()
-	applied, err = migration006Applied(ctx, migratorPool)
+	pending, err = helperSchemaPublicDDLPending(ctx, migratorPool)
 	if err != nil {
-		return false, fmt.Errorf("postgres: check migration 006 for helper CREATE: %w", err)
+		return false, fmt.Errorf("postgres: check helper DDL migrations for CREATE: %w", err)
 	}
-	return !applied, nil
+	return pending, nil
 }
 
-func migration006Applied(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
-	var applied bool
-	err := pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM schema_migrations WHERE version = '006_auth_audit_lock.sql'
-		)`).Scan(&applied)
-	return applied, err
+// helperSchemaPublicDDLPending reports whether any helper schema-public DDL
+// migration is not yet recorded. Callers must already know schema_migrations exists.
+func helperSchemaPublicDDLPending(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
+	for _, version := range helperSchemaPublicDDLMigrations {
+		var applied bool
+		if err := pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM schema_migrations WHERE version = $1
+			)`, version).Scan(&applied); err != nil {
+			return false, err
+		}
+		if !applied {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // EnsureHelperRoles creates NOLOGIN verdict_auth / verdict_operator via AdminDSN.

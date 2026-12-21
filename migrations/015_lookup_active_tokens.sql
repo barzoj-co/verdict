@@ -3,7 +3,9 @@
 -- same miss path as an unknown hash (401, no tenant existence hint).
 -- Forward-only: do not edit 001..014.
 -- Replace as verdict_auth (function owner); migrator is NOINHERIT member.
--- CREATE OR REPLACE of an existing function needs ownership, not schema CREATE.
+-- PostgreSQL 16 requires CREATE on schema public for CREATE OR REPLACE even when
+-- replacing an owned function; EnsureHelperRoles keeps helper CREATE until this
+-- migration is recorded, then revokes it.
 
 SET LOCAL ROLE verdict_auth;
 
