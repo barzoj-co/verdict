@@ -554,7 +554,7 @@ model CreateTestCaseRequest {
   @doc("Optional automation key (unique per project while set). Soft delete keeps the key reserved; only clearing via PATCH frees it.")
   automation_key?: string;
 
-  @doc("Tags (trimmed, empty dropped, deduplicated).")
+  @doc("Tags: trimmed, lowercased, empty dropped, deduplicated (first-seen order). Charset [a-z0-9:_./-], max 63 chars each, max 32 tags. Invalid → 400.")
   tags?: string[];
 }
 
@@ -591,7 +591,7 @@ model UpdateTestCaseRequest {
   @doc("Automation key; empty string clears to NULL and frees the key for reuse (REQ-CAT-006). Soft delete alone does not free a set key (REQ-CAT-009).")
   automation_key?: string;
 
-  @doc("Tags (trimmed, empty dropped, deduplicated).")
+  @doc("Tags: when present, replace-all after normalize (trim/lowercase/dedupe); [] clears. Same charset and limits as create. Omit leaves unchanged.")
   tags?: string[];
 }
 
@@ -650,9 +650,9 @@ op listTestCases(
   @doc("Filter by status.")
   status?: TestCaseStatus,
 
-  @query
-  @doc("Filter by tag (exact match after normalization).")
-  tag?: string,
+  @query(#{explode: true})
+  @doc("Filter by tags (AND): case must have all listed tags after lowercase/trim normalization. Invalid tag → 400. Repeated query param: tags=a&tags=b.")
+  tags?: string[],
 
   @query
   @doc("Filter by automation_key (case-sensitive).")
@@ -664,6 +664,44 @@ op listTestCases(
 ): {
   @statusCode statusCode: 200;
   @body body: CursorPage<TestCase>;
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 401;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 403;
+  @body body: ProblemDetails;
+} | {
+  @statusCode statusCode: 404;
+  @body body: ProblemDetails;
+};
+
+@route("/v1/projects/{projectKey}/tags")
+@get
+@operationId("listProjectTags")
+@summary("List project tags")
+@doc("Distinct tags with usage counts over non-soft-deleted test cases in the project. Optional case-insensitive prefix filter q. Sorted by count descending, then name ascending. Requires agent:ro, agent:rw, or admin (ci:ingest → 403). Project-restricted tokens receive 404 outside their allowlist.")
+op listProjectTags(
+  @path
+  @doc("Project key.")
+  projectKey: ProjectKey,
+
+  @query
+  @doc("Optional case-insensitive prefix filter on tag name.")
+  q?: string,
+
+  @query
+  @doc("Maximum items to return (default 50, max 200).")
+  @minValue(1)
+  @maxValue(200)
+  limit?: int32,
+): {
+  @statusCode statusCode: 200;
+  @body body: {
+    items: ProjectTag[];
+  };
 } | {
   @statusCode statusCode: 400;
   @body body: ProblemDetails;
@@ -946,9 +984,9 @@ op searchTestCases(
   @doc("Optional issue provider slug filter (active links only).")
   provider?: IssueProviderSlug,
 
-  @query
-  @doc("Optional exact tag filter.")
-  tag?: string,
+  @query(#{explode: true})
+  @doc("Optional tags filter (AND): case must have all listed tags after lowercase/trim normalization. Invalid tag → 400. Repeated query param: tags=a&tags=b.")
+  tags?: string[],
 
   @query
   @doc("When true, only cases with a non-empty automation_key; when false, only cases without one.")

@@ -82,8 +82,8 @@ func (a *PublicAPI) ListTestCases(ctx context.Context, request publicapi.ListTes
 	if request.Params.Status != nil {
 		params.Status = string(*request.Params.Status)
 	}
-	if request.Params.Tag != nil {
-		params.Tag = *request.Params.Tag
+	if request.Params.Tags != nil {
+		params.Tags = append([]string(nil), (*request.Params.Tags)...)
 	}
 	if request.Params.AutomationKey != nil {
 		params.AutomationKey = *request.Params.AutomationKey

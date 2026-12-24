@@ -17,7 +17,7 @@ Verdict is an open-core, multi-tenant, API-first headless Test Management System
 | `cmd/cisummary` | Formats a URL-free Verdict CI PR summary markdown from ingest JSON + JUnit |
 | `internal/junitconv` | JUnit conversion + `automation_key` mapping for CI ingest |
 | `internal/cisummary` | Parse/format helpers for the non-blocking PR summary comment |
-| `internal/tmscatalog` | Embedded active dogfooding catalog (`TC-TMS-1..70` → `automation_key`) + E2E declare audit |
+| `internal/tmscatalog` | Embedded active dogfooding catalog (`TC-TMS-1..70`, `TC-TMS-83..98` → `automation_key`) + E2E declare audit |
 | `internal/server` | HTTP wiring over generated `strict-server` handlers + MCP mount; centralized `MapError` → RFC 9457 `ProblemDetails` |
 | `internal/transport/mcp` | Streamable HTTP MCP tools (official Go SDK); decode → `internal/service` → encode |
 | `internal/apiencode` | Shared REST/MCP response mapping from `internal/service` domain types to public API shapes |
@@ -43,6 +43,7 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - Projects: `POST/GET /v1/projects`, `GET/PATCH/DELETE /v1/projects/{projectKey}`
   - Suites: `POST/GET /v1/projects/{projectKey}/suites`, `GET/PATCH/DELETE /v1/suites/{suiteRef}`
   - Cases: `POST/GET /v1/projects/{projectKey}/test-cases`, `GET/PATCH/DELETE /v1/test-cases/{caseRef}`, `GET /v1/test-cases/{caseRef}/revisions`
+  - Tags: `GET /v1/projects/{projectKey}/tags` (distinct tags with usage counts; optional `q` prefix, `limit`)
   - Issue links: `GET/POST /v1/test-cases/{caseRef}/issue-links`, `DELETE /v1/test-cases/{caseRef}/issue-links/{linkId}`
   - Coverage: `GET /v1/issues/coverage`
   - Search: `GET /v1/search/test-cases`, `GET /v1/search/suites`
@@ -58,7 +59,7 @@ Two separate TypeSpec `@service` packages emit two OpenAPI 3.0 documents and two
   - Served by the same `verdict` binary and mux as REST (not a separate process)
   - Stateless Streamable HTTP (`JSONResponse`); bearer `vrd_…` required (same middleware path as `/v1/*`)
   - Tools call the exact same `internal/service` layer as REST; handlers only decode/encode (`ENG-MCP-3`)
-  - Core tools: `list_projects`, `search_test_cases`, `get_test_case`, `get_issue_coverage`, `get_run_summary`, `get_test_case_history`, `list_unmapped_results`, `get_flaky_tests`, `create_test_case`, `update_test_case`, `link_issue`, `create_test_run`, `submit_test_result`
+  - Core tools: `list_projects`, `search_test_cases`, `list_tags`, `get_test_case`, `get_issue_coverage`, `get_run_summary`, `get_test_case_history`, `list_unmapped_results`, `get_flaky_tests`, `create_test_case`, `update_test_case`, `link_issue`, `create_test_run`, `submit_test_result`
 
 Handlers are generated `strict-server` adapters on stdlib `net/http`. Public, operator, and MCP handlers mount in one binary behind `internal/auth` middleware.
 
@@ -84,7 +85,7 @@ Scope matrix helpers live in `internal/auth` (`agent:ro` read-only, `agent:rw` c
 
 - **Projects:** key `^[A-Z][A-Z0-9]{1,9}$`; duplicate active key in a tenant → `409`; soft delete via `deleted_at`/`deleted_by`; `include_deleted=true` is admin-only. Recreating a previously used key continues `suite_seq`/`case_seq` from the highest prior counters so retained `TS-`/`TC-` codes never collide. Key lookup prefers the live row, then the newest tombstone. Update/delete authorize and mutate by project id. Children of a soft-deleted project are `404` unless an admin read uses `include_deleted=true`.
 - **Suites:** nestable via optional `parent_id`; server-assigned immutable codes `TS-<KEY>-<n>` from atomic `projects.suite_seq`; cycle detection on reparent → `400`; reparent and delete lock the live project and suite rows; soft delete rejected with `409` when non-deleted child suites or cases exist; codes never reused.
-- **Cases:** optional `suite_id` (nullable after migration `007`); server-assigned immutable codes `TC-<KEY>-<n>` from atomic `projects.case_seq`; ordered `steps` JSONB; status `active|draft|deprecated`; optional case-sensitive `automation_key` unique per project while set (partial unique index `test_cases_automation_key_uidx` from migration `008` — soft delete does **not** free the key; only an explicit `PATCH` that clears `automation_key` to `NULL` frees it for reuse); create/update trim `automation_key` with `strings.TrimSpace` and normalize blank/whitespace-only values to `NULL`; tags trimmed/deduplicated on write and list filters; optimistic concurrency via body `version` and/or `If-Match` (stale → `409`/`412`, including a compare-and-swap race); each create/update appends `test_case_revisions` and `audit_log` in the same tenant transaction. Soft-deleted cases stay readable by ID/code with `include_deleted=true` (admin); `GET .../revisions` remains available after soft delete. **No `requirement_refs`** anywhere in TypeSpec, Go, or DB — external requirements attach only through `issue_links`.
+- **Cases:** optional `suite_id` (nullable after migration `007`); server-assigned immutable codes `TC-<KEY>-<n>` from atomic `projects.case_seq`; ordered `steps` JSONB; status `active|draft|deprecated`; optional case-sensitive `automation_key` unique per project while set (partial unique index `test_cases_automation_key_uidx` from migration `008` — soft delete does **not** free the key; only an explicit `PATCH` that clears `automation_key` to `NULL` frees it for reuse); create/update trim `automation_key` with `strings.TrimSpace` and normalize blank/whitespace-only values to `NULL`; tags trimmed, lowercased, charset-validated (`^[a-z0-9][a-z0-9:_./-]{0,62}$`, max 63 runes, max 32 per case), and deduplicated (first-seen order) on write and on list/search/run filter inputs (invalid → `400`); `PATCH` with `tags` present is replace-all (`[]` clears); list/search use repeated `tags` query params with **AND** semantics (`tc.tags @>` / GIN); `GET /v1/projects/{projectKey}/tags` returns distinct tags with usage counts over non-deleted cases (sort: count DESC, name ASC; optional `q` prefix); migration `016` one-shot folds/dedupes live `test_cases.tags` without rewriting `test_case_revisions`; optimistic concurrency via body `version` and/or `If-Match` (stale → `409`/`412`, including a compare-and-swap race); each create/update appends `test_case_revisions` and `audit_log` in the same tenant transaction. Soft-deleted cases stay readable by ID/code with `include_deleted=true` (admin); `GET .../revisions` remains available after soft delete. **No `requirement_refs`** anywhere in TypeSpec, Go, or DB — external requirements attach only through `issue_links`.
 - **Project-scoped tokens:** optional `project_ids` deny → `404` on project/suite/case/issue-link access outside the allowlist; `CreateProject` with a non-nil `project_ids` restriction → `403`. Nil `project_ids` is unrestricted; non-nil (including empty) is restricted.
 
 Suite/case path parameters accept UUID or human code (`suiteRef` / `caseRef`).
@@ -216,7 +217,7 @@ Migration `012` adds `duplicate` / `occurrence_count` on `test_results`, evolves
 - `GET /v1/search/test-cases` — cross-project faceted case search (`agent:ro`/`agent:rw`/`admin`; `ci:ingest` → `403`)
 - `GET /v1/search/suites` — cross-project suite search by code prefix and name substring (same scopes)
 
-Query params for cases (all combinable): optional `q`, `project` (key or UUID), `suite` (code or UUID), `include_descendants` (default `true`), `status`, `issue_key`, `provider`, `tag`, `has_automation`, `limit` (default 50, max 200), `cursor`.
+Query params for cases (all combinable): optional `q`, `project` (key or UUID), `suite` (code or UUID), `include_descendants` (default `true`), `status`, `issue_key`, `provider`, `tags` (multi-value AND after lowercase normalize; `tags=a&tags=b`), `has_automation`, `limit` (default 50, max 200), `cursor`.
 
 ### Matching & ranking
 

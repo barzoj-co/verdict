@@ -45,7 +45,7 @@ Note: `/mcp` Streamable HTTP is live (`internal/transport/mcp`) using the offici
 ## ENG-E2E — 100% 1:1 End-to-End Test Case Coverage
 
 - **ENG-E2E-1** Every `active` test case in the dogfooding catalog (`TC-TMS-*`) is backed by a real automated E2E test against a real database and a live HTTP/MCP server. No mocked storage in E2E.
-- **ENG-E2E-2** Mapping is bidirectional 1:1 by deterministic `automation_key` (e.g. `e2e.tenant.isolation_cross_tenant_read_denied`); `internal/tmscatalog` embeds the active `TC-TMS-1..70` keys and CI fails when an E2E tree is missing a `declareAutomationKey` for any catalog key or declares a key that is not in Active (AST-parsed call expressions only; comments never satisfy the gate).
+- **ENG-E2E-2** Mapping is bidirectional 1:1 by deterministic `automation_key` (e.g. `e2e.tenant.isolation_cross_tenant_read_denied`); `internal/tmscatalog` embeds the active catalog keys (`TC-TMS-1..70`, `TC-TMS-83..98`) and CI fails when an E2E tree is missing a `declareAutomationKey` for any catalog key or declares a key that is not in Active (AST-parsed call expressions only; comments never satisfy the gate).
 - **ENG-E2E-3** CI emits JUnit XML via in-repo `cmd/junitconv` (from `go test -json`; no third-party JUnit binary). Results are ingested into the dogfooding TMS project (`key_rule=name`, `non_fatal=true`) when CI secrets are present, and a non-blocking PR summary comment is posted on same-repo pull requests.
 - **ENG-E2E-4** A feature PR is not complete until its E2E test case(s) exist in the catalog and pass in CI.
 

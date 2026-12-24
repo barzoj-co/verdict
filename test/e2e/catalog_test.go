@@ -481,7 +481,7 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 			t.Fatalf("reuse key: %d %s", reuse.Code, reuse.Body.String())
 		}
 
-		tagged := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases?tag=smoke", roTok.Secret, nil)
+		tagged := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases?tags=smoke", roTok.Secret, nil)
 		if tagged.Code != http.StatusOK || !strings.Contains(tagged.Body.String(), caseBody.Code) {
 			t.Fatalf("tag filter: %d %s", tagged.Code, tagged.Body.String())
 		}

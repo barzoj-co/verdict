@@ -12,17 +12,25 @@ import (
 )
 
 func TestActiveCatalogShape(t *testing.T) {
-	if len(tmscatalog.Active) != 70 {
-		t.Fatalf("Active length: got %d want 70", len(tmscatalog.Active))
+	const wantLen = 86
+	if len(tmscatalog.Active) != wantLen {
+		t.Fatalf("Active length: got %d want %d", len(tmscatalog.Active), wantLen)
 	}
 	r := tmscatalog.AuditActive()
 	if !r.OK() {
 		t.Fatal(r.Error())
 	}
-	for i, c := range tmscatalog.Active {
+	for i := 0; i < 70; i++ {
 		want := "TC-TMS-" + strconv.Itoa(i+1)
-		if c.Code != want {
-			t.Fatalf("Active[%d].Code=%q want %q", i, c.Code, want)
+		if tmscatalog.Active[i].Code != want {
+			t.Fatalf("Active[%d].Code=%q want %q", i, tmscatalog.Active[i].Code, want)
+		}
+	}
+	for i, n := range []int{83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98} {
+		want := "TC-TMS-" + strconv.Itoa(n)
+		got := tmscatalog.Active[70+i].Code
+		if got != want {
+			t.Fatalf("Active[%d].Code=%q want %q", 70+i, got, want)
 		}
 	}
 }
@@ -33,15 +41,16 @@ func TestE2EDeclaresEveryActiveCatalogKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	if len(declared) != 70 {
-		t.Fatalf("declared call sites %d; want exactly 70 (strict 1:1 with Active)", len(declared))
+	const wantLen = 86
+	if len(declared) != wantLen {
+		t.Fatalf("declared call sites %d; want exactly %d (strict 1:1 with Active)", len(declared), wantLen)
 	}
 	r := tmscatalog.AuditDeclarations(declared)
 	if !r.OK() {
 		t.Fatal(r.Error())
 	}
-	if r.DeclaredCount != 70 {
-		t.Fatalf("declared unique keys %d; want exactly 70 (1:1 with Active)", r.DeclaredCount)
+	if r.DeclaredCount != wantLen {
+		t.Fatalf("declared unique keys %d; want exactly %d (1:1 with Active)", r.DeclaredCount, wantLen)
 	}
 }
 

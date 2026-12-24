@@ -141,6 +141,10 @@ func (f *catalogHandlerStore) CreateTestCase(_ context.Context, tenantID uuid.UU
 	}}
 	return &f.tc, nil
 }
+func (f *catalogHandlerStore) ListProjectTags(context.Context, uuid.UUID, uuid.UUID, postgres.ListProjectTagsParams) ([]postgres.ProjectTag, error) {
+	return []postgres.ProjectTag{}, nil
+}
+
 func (f *catalogHandlerStore) ListTestCases(context.Context, uuid.UUID, uuid.UUID, postgres.ListTestCasesParams) ([]postgres.TestCase, string, error) {
 	return []postgres.TestCase{f.tc}, "", nil
 }

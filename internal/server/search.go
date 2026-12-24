@@ -41,8 +41,8 @@ func (a *PublicAPI) SearchTestCases(ctx context.Context, request publicapi.Searc
 	if request.Params.Provider != nil {
 		in.Provider = *request.Params.Provider
 	}
-	if request.Params.Tag != nil {
-		in.Tag = *request.Params.Tag
+	if request.Params.Tags != nil {
+		in.Tags = append([]string(nil), (*request.Params.Tags)...)
 	}
 	if request.Params.Cursor != nil {
 		in.Cursor = *request.Params.Cursor

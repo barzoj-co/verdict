@@ -72,7 +72,7 @@ type SearchTestCasesParams struct {
 	Status             string
 	IssueKey           string
 	Provider           string
-	Tag                string
+	Tags               []string // AND: case must contain all tags (exact, after service normalize)
 	HasAutomation      *bool
 	Restrict           bool
 	AllowedIDs         []uuid.UUID
@@ -194,9 +194,9 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 			idx := add(p.Status)
 			filter += fmt.Sprintf(` AND tc.status = $%d`, idx)
 		}
-		if p.Tag != "" {
-			idx := add(p.Tag)
-			filter += fmt.Sprintf(` AND $%d = ANY(tc.tags)`, idx)
+		if len(p.Tags) > 0 {
+			idx := add(p.Tags)
+			filter += fmt.Sprintf(` AND tc.tags @> $%d::text[]`, idx)
 		}
 		if p.HasAutomation != nil {
 			if *p.HasAutomation {

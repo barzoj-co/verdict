@@ -123,6 +123,10 @@ func (s *memStore) CreateTestCase(_ context.Context, tenantID uuid.UUID, in post
 	c := s.tc
 	return &c, nil
 }
+func (s *memStore) ListProjectTags(context.Context, uuid.UUID, uuid.UUID, postgres.ListProjectTagsParams) ([]postgres.ProjectTag, error) {
+	return []postgres.ProjectTag{}, nil
+}
+
 func (s *memStore) ListTestCases(context.Context, uuid.UUID, uuid.UUID, postgres.ListTestCasesParams) ([]postgres.TestCase, string, error) {
 	return []postgres.TestCase{s.tc}, "", nil
 }
