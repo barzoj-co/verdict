@@ -127,15 +127,18 @@ func (s *Store) ListTestCases(ctx context.Context, tenantID, projectID uuid.UUID
 	var out []TestCase
 	var next string
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
-		args := []any{projectID, p.IncludeDeleted, p.Status, p.Tag, p.AutomationKey}
+		args := []any{projectID, p.IncludeDeleted, p.Status, p.AutomationKey}
 		filter := `
 			FROM test_cases tc
 			JOIN projects p ON p.tenant_id = tc.tenant_id AND p.id = tc.project_id
 			WHERE tc.project_id = $1
 			  AND ($2 OR tc.deleted_at IS NULL)
 			  AND ($3 = '' OR tc.status = $3)
-			  AND ($4 = '' OR $4 = ANY(tc.tags))
-			  AND ($5 = '' OR tc.automation_key = $5)`
+			  AND ($4 = '' OR tc.automation_key = $4)`
+		if len(p.Tags) > 0 {
+			args = append(args, p.Tags)
+			filter += fmt.Sprintf(` AND tc.tags @> $%d::text[]`, len(args))
+		}
 		if p.SuiteID != nil {
 			suiteIdx := len(args) + 1
 			if p.IncludeDescendants {
@@ -196,6 +199,49 @@ func (s *Store) ListTestCases(ctx context.Context, tenantID, projectID uuid.UUID
 		return nil, "", fmt.Errorf("postgres: list test cases: %w", err)
 	}
 	return out, next, nil
+}
+
+// ListProjectTags returns distinct tags with usage counts over non-deleted cases.
+// Sorted by count DESC, then name ASC. Optional prefix q matches with LIKE ESCAPE '\'
+// (caller should pass an already-lowercased prefix; tag names are stored lowercase).
+func (s *Store) ListProjectTags(ctx context.Context, tenantID, projectID uuid.UUID, p ListProjectTagsParams) ([]ProjectTag, error) {
+	p.Limit = clampLimit(p.Limit, searchDefaultLimit, searchMaxLimit)
+	prefix := ""
+	if p.Q != "" {
+		prefix = EscapeILIKE(p.Q) + "%"
+	}
+	var out []ProjectTag
+	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT t.tag AS name, count(*)::int AS count
+			FROM test_cases tc
+			CROSS JOIN LATERAL unnest(tc.tags) AS t(tag)
+			WHERE tc.project_id = $1
+			  AND tc.deleted_at IS NULL
+			  AND ($2 = '' OR t.tag LIKE $2 ESCAPE '\')
+			GROUP BY t.tag
+			ORDER BY count DESC, t.tag ASC
+			LIMIT $3`, projectID, prefix, p.Limit)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item ProjectTag
+			if err := rows.Scan(&item.Name, &item.Count); err != nil {
+				return err
+			}
+			out = append(out, item)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("postgres: list project tags: %w", err)
+	}
+	if out == nil {
+		out = []ProjectTag{}
+	}
+	return out, nil
 }
 
 // GetTestCaseByRef fetches a case by UUID or TC code.

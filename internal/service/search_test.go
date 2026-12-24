@@ -119,7 +119,7 @@ func TestSearchServiceScopesAndFilters(t *testing.T) {
 		hasAuto := true
 		items, next, err := svc.SearchTestCases(context.Background(), admin, SearchTestCasesInput{
 			Q: "signup", Project: "TMS", Suite: "TS-TMS-1", IncludeDescendants: &desc,
-			Status: "active", Tag: "smoke", IssueKey: "ANDR-17", Provider: "jira",
+			Status: "active", Tags: []string{"smoke"}, IssueKey: "ANDR-17", Provider: "jira",
 			HasAutomation: &hasAuto, Limit: 10,
 		})
 		if err != nil {

@@ -162,11 +162,23 @@ type ListTestCasesParams struct {
 	SuiteID            *uuid.UUID
 	IncludeDescendants bool
 	Status             string
-	Tag                string
+	Tags               []string // AND: case must contain all tags (exact, after service normalize)
 	AutomationKey      string
 	IncludeDeleted     bool
 	Limit              int
 	Cursor             string
+}
+
+// ProjectTag is a distinct tag name with usage count in a project.
+type ProjectTag struct {
+	Name  string
+	Count int
+}
+
+// ListProjectTagsParams filters project tag catalog listing.
+type ListProjectTagsParams struct {
+	Q     string // case-insensitive prefix (service lowercases before store)
+	Limit int
 }
 
 // ErrInvalidRef indicates a bad parent/suite/case reference (map to 400).

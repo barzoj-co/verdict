@@ -72,7 +72,7 @@ type SearchTestCasesParams struct {
 	Status             string
 	IssueKey           string
 	Provider           string
-	Tag                string
+	Tags               []string // AND: case must contain all tags (exact, after service normalize)
 	HasAutomation      *bool
 	Restrict           bool
 	AllowedIDs         []uuid.UUID
@@ -96,14 +96,19 @@ type searchCursor struct {
 	ID        uuid.UUID `json:"i"`
 }
 
-func clampSearchLimit(limit int) int {
+// clampLimit returns defaultVal when limit <= 0, maxVal when limit > maxVal, else limit.
+func clampLimit(limit, defaultVal, maxVal int) int {
 	if limit <= 0 {
-		return searchDefaultLimit
+		return defaultVal
 	}
-	if limit > searchMaxLimit {
-		return searchMaxLimit
+	if limit > maxVal {
+		return maxVal
 	}
 	return limit
+}
+
+func clampSearchLimit(limit int) int {
+	return clampLimit(limit, searchDefaultLimit, searchMaxLimit)
 }
 
 // EscapeILIKE escapes \, %, and _ for use with ILIKE ... ESCAPE '\'.
@@ -194,9 +199,9 @@ func (s *Store) SearchTestCases(ctx context.Context, tenantID uuid.UUID, p Searc
 			idx := add(p.Status)
 			filter += fmt.Sprintf(` AND tc.status = $%d`, idx)
 		}
-		if p.Tag != "" {
-			idx := add(p.Tag)
-			filter += fmt.Sprintf(` AND $%d = ANY(tc.tags)`, idx)
+		if len(p.Tags) > 0 {
+			idx := add(p.Tags)
+			filter += fmt.Sprintf(` AND tc.tags @> $%d::text[]`, idx)
 		}
 		if p.HasAutomation != nil {
 			if *p.HasAutomation {

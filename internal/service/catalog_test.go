@@ -170,6 +170,10 @@ func (f *catalogFakeStore) CreateTestCase(_ context.Context, tenantID uuid.UUID,
 	f.revs = []postgres.TestCaseRevision{{ID: uuid.New(), TestCaseID: f.tc.ID, Revision: 1, Snapshot: map[string]any{"title": f.tc.Title}, ChangedAt: time.Now().UTC(), ChangedBy: in.CreatedBy}}
 	return &f.tc, nil
 }
+func (f *catalogFakeStore) ListProjectTags(context.Context, uuid.UUID, uuid.UUID, postgres.ListProjectTagsParams) ([]postgres.ProjectTag, error) {
+	return []postgres.ProjectTag{}, nil
+}
+
 func (f *catalogFakeStore) ListTestCases(context.Context, uuid.UUID, uuid.UUID, postgres.ListTestCasesParams) ([]postgres.TestCase, string, error) {
 	return []postgres.TestCase{f.tc}, "next", nil
 }
@@ -382,7 +386,7 @@ func TestCatalogServiceFull(t *testing.T) {
 		t.Fatalf("create case: %#v err=%v", tc, err)
 	}
 
-	cases, next, err := svc.ListTestCases(ctx, ro, "TMS", postgres.ListTestCasesParams{Tag: "a"}, &suite.Code)
+	cases, next, err := svc.ListTestCases(ctx, ro, "TMS", postgres.ListTestCasesParams{Tags: []string{"a"}}, &suite.Code)
 	if err != nil || len(cases) == 0 || next == "" {
 		t.Fatalf("list cases: %#v next=%q err=%v", cases, next, err)
 	}
@@ -450,8 +454,8 @@ func TestCatalogServiceFull(t *testing.T) {
 		t.Fatalf("admin include_deleted suite: %v", err)
 	}
 
-	if tags := normalizeTags([]string{" a ", "", "b", "a"}); len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {
-		t.Fatalf("tags: %+v", tags)
+	if tags, err := normalizeTags([]string{" a ", "", "b", "a", "A"}); err != nil || len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {
+		t.Fatalf("tags: %+v err=%v", tags, err)
 	}
 	if et := ETagForVersion(3); et != `"3"` {
 		t.Fatalf("etag: %s", et)

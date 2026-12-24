@@ -151,6 +151,13 @@ func MapSuite(s service.TestSuite) publicapi.VerdictCommonTestSuite {
 	return out
 }
 
+func MapProjectTag(t service.ProjectTag) publicapi.VerdictCommonProjectTag {
+	return publicapi.VerdictCommonProjectTag{
+		Name:  t.Name,
+		Count: int32(t.Count), // #nosec G115 -- usage counts stay within int32
+	}
+}
+
 func MapTestCase(c service.TestCase) publicapi.VerdictCommonTestCase {
 	steps := make([]publicapi.VerdictCommonTestStep, 0, len(c.Steps))
 	for _, st := range c.Steps {

@@ -7,8 +7,9 @@ type Case struct {
 	Key  string
 }
 
-// Active is the TC-TMS-1..70 catalog seeded into the dogfooding TMS project.
-// Kept in-repo so CI can enforce ENG-E2E 1:1 coverage without calling a live host.
+// Active is the dogfooding catalog seeded into the TMS project (TC-TMS-1..70 plus
+// TC-TMS-83..98 tags suite). Kept in-repo so CI can enforce ENG-E2E 1:1 coverage
+// without calling a live host.
 var Active = []Case{
 	{Code: "TC-TMS-1", Key: "e2e.model.full_crud_via_api_only"},
 	{Code: "TC-TMS-2", Key: "e2e.model.no_level_field"},
@@ -80,4 +81,20 @@ var Active = []Case{
 	{Code: "TC-TMS-68", Key: "e2e.storage.audit_and_revisions_append_only"},
 	{Code: "TC-TMS-69", Key: "e2e.storage.app_role_cannot_delete_or_update_audit"},
 	{Code: "TC-TMS-70", Key: "e2e.mcp.issue_link_and_coverage_tools"},
+	{Code: "TC-TMS-83", Key: "e2e.tags.create_omit_empty"},
+	{Code: "TC-TMS-84", Key: "e2e.tags.create_empty_array"},
+	{Code: "TC-TMS-85", Key: "e2e.tags.create_one"},
+	{Code: "TC-TMS-86", Key: "e2e.tags.create_many"},
+	{Code: "TC-TMS-87", Key: "e2e.tags.patch_replace_clear"},
+	{Code: "TC-TMS-88", Key: "e2e.tags.normalize_trim_dedupe"},
+	{Code: "TC-TMS-89", Key: "e2e.tags.case_folding"},
+	{Code: "TC-TMS-90", Key: "e2e.tags.validation_limits"},
+	{Code: "TC-TMS-91", Key: "e2e.tags.list_filter_single"},
+	{Code: "TC-TMS-92", Key: "e2e.tags.filter_multi_and"},
+	{Code: "TC-TMS-93", Key: "e2e.tags.search_q_and_tags"},
+	{Code: "TC-TMS-94", Key: "e2e.tags.list_autocomplete"},
+	{Code: "TC-TMS-95", Key: "e2e.tags.revision_snapshot"},
+	{Code: "TC-TMS-96", Key: "e2e.tags.tenant_isolation"},
+	{Code: "TC-TMS-97", Key: "e2e.tags.mcp_rest_parity"},
+	{Code: "TC-TMS-98", Key: "e2e.tags.soft_delete_excluded"},
 }

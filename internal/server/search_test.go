@@ -159,7 +159,7 @@ func TestSearchHTTPHandlers(t *testing.T) {
 		hasAuto := true
 		resp, err := api.SearchTestCases(ctx, publicapi.SearchTestCasesRequestObject{
 			Params: publicapi.SearchTestCasesParams{
-				Q: &q, Limit: &limit, Cursor: &cursor, Status: &status, Tag: &tag, HasAutomation: &hasAuto,
+				Q: &q, Limit: &limit, Cursor: &cursor, Status: &status, Tags: &[]string{tag}, HasAutomation: &hasAuto,
 			},
 		})
 		if err != nil {

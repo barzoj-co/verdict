@@ -35,7 +35,7 @@ type SearchTestCasesInput struct {
 	Status             string
 	IssueKey           string
 	Provider           string
-	Tag                string
+	Tags               []string
 	HasAutomation      *bool
 	Limit              int
 	Cursor             string
@@ -55,12 +55,16 @@ func (s *SearchService) SearchTestCases(ctx context.Context, p *auth.Principal, 
 		return nil, "", err
 	}
 
+	tags, err := normalizeFilterTags(in.Tags)
+	if err != nil {
+		return nil, "", err
+	}
 	params := postgres.SearchTestCasesParams{
 		Q:                  strings.TrimSpace(in.Q),
 		Status:             strings.TrimSpace(in.Status),
 		IssueKey:           strings.TrimSpace(in.IssueKey),
 		Provider:           strings.TrimSpace(in.Provider),
-		Tag:                strings.TrimSpace(in.Tag),
+		Tags:               tags,
 		HasAutomation:      in.HasAutomation,
 		Limit:              in.Limit,
 		Cursor:             strings.TrimSpace(in.Cursor),

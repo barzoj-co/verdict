@@ -294,7 +294,7 @@ model TestCase {
   @doc("Optional automation key (unique per project when set; remains reserved after soft delete until cleared via PATCH).")
   automation_key?: string;
 
-  @doc("Normalized tags.")
+  @doc("Normalized tags (lowercase, trimmed, deduplicated; charset [a-z0-9:_./-], max 63 chars each, max 32 per case).")
   tags: string[];
 
   @doc("Current revision / optimistic concurrency version.")
@@ -317,6 +317,15 @@ model TestCase {
 
   @doc("Soft-delete actor when present.")
   deleted_by?: string;
+}
+
+@doc("Distinct project tag with usage count over non-soft-deleted test cases.")
+model ProjectTag {
+  @doc("Normalized tag name (lowercase).")
+  name: string;
+
+  @doc("Number of non-deleted test cases in the project that have this tag.")
+  count: int32;
 }
 
 @doc("Append-only test case revision snapshot.")
@@ -511,7 +520,7 @@ union TestResultReporter {
 
 @doc("Optional filter applied when scope_kind is filter.")
 model TestRunScopeFilter {
-  @doc("Match cases that have all of these tags (after normalization).")
+  @doc("Match cases that have all of these tags (AND; after lowercase/trim normalization).")
   tags?: string[];
 
   @doc("Match cases with this lifecycle status (typically active).")

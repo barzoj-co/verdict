@@ -17,6 +17,8 @@ type (
 	TestStep                  = postgres.TestStep
 	ListSuitesParams          = postgres.ListSuitesParams
 	ListTestCasesParams       = postgres.ListTestCasesParams
+	ProjectTag                = postgres.ProjectTag
+	ListProjectTagsParams     = postgres.ListProjectTagsParams
 	TestRun                   = postgres.TestRun
 	TestResult                = postgres.TestResult
 	UnmappedResult            = postgres.UnmappedResult

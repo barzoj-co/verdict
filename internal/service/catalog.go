@@ -46,6 +46,7 @@ type CatalogStore interface {
 
 	CreateTestCase(ctx context.Context, tenantID uuid.UUID, in postgres.CreateTestCaseInput, actor, actorType string) (*postgres.TestCase, error)
 	ListTestCases(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListTestCasesParams) ([]postgres.TestCase, string, error)
+	ListProjectTags(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListProjectTagsParams) ([]postgres.ProjectTag, error)
 	GetTestCaseByRef(ctx context.Context, tenantID uuid.UUID, ref string, includeDeleted bool) (*postgres.TestCase, error)
 	ListTestCaseRevisions(ctx context.Context, tenantID uuid.UUID, caseRef string) ([]postgres.TestCaseRevision, error)
 	UpdateTestCase(ctx context.Context, tenantID uuid.UUID, caseID uuid.UUID, in postgres.UpdateTestCaseInput, actor, actorType string) (*postgres.TestCase, error)
@@ -431,7 +432,10 @@ func (s *CatalogService) CreateTestCase(ctx context.Context, p *auth.Principal, 
 		expected = *in.ExpectedResult
 	}
 	autoKey := normalizeAutomationKey(in.AutomationKey)
-	tags := normalizeTags(in.Tags)
+	tags, err := normalizeTags(in.Tags)
+	if err != nil {
+		return nil, err
+	}
 	steps := in.Steps
 	if steps == nil {
 		steps = []TestStep{}
@@ -463,7 +467,11 @@ func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, p
 		}
 		params.SuiteID = &suite.ID
 	}
-	params.Tag = strings.TrimSpace(params.Tag)
+	tags, err := normalizeFilterTags(params.Tags)
+	if err != nil {
+		return nil, "", err
+	}
+	params.Tags = tags
 	if params.Status != "" {
 		if _, ok := validStatuses[params.Status]; !ok {
 			return nil, "", fmt.Errorf("%w: invalid status", ErrInvalid)
@@ -471,6 +479,29 @@ func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, p
 	}
 	items, next, err := s.Store.ListTestCases(ctx, p.TenantID, proj.ID, params)
 	return items, next, mapStoreErr(err)
+}
+
+// ListProjectTagsInput is the decoded project tag catalog request.
+type ListProjectTagsInput struct {
+	Q     string
+	Limit int
+}
+
+// ListProjectTags returns distinct tags with usage counts for a project.
+func (s *CatalogService) ListProjectTags(ctx context.Context, p *auth.Principal, projectKey string, in ListProjectTagsInput) ([]ProjectTag, error) {
+	if err := requireCatalogRead(p); err != nil {
+		return nil, err
+	}
+	proj, err := s.requireProject(ctx, p, projectKey, false)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(in.Q))
+	items, err := s.Store.ListProjectTags(ctx, p.TenantID, proj.ID, postgres.ListProjectTagsParams{
+		Q:     q,
+		Limit: in.Limit,
+	})
+	return items, mapStoreErr(err)
 }
 
 // GetTestCase returns a case by UUID or code.
@@ -592,7 +623,10 @@ func (s *CatalogService) UpdateTestCase(ctx context.Context, p *auth.Principal, 
 		storeIn.Status = &st
 	}
 	if in.Tags != nil {
-		tags := normalizeTags(*in.Tags)
+		tags, err := normalizeTags(*in.Tags)
+		if err != nil {
+			return nil, err
+		}
 		storeIn.Tags = &tags
 	}
 	if in.AutomationKey != nil {
@@ -663,26 +697,6 @@ func (s *CatalogService) requireLiveProject(ctx context.Context, p *auth.Princip
 		return ErrNotFound
 	}
 	return nil
-}
-
-func normalizeTags(in []string) []string {
-	seen := map[string]struct{}{}
-	var out []string
-	for _, t := range in {
-		t = strings.TrimSpace(t)
-		if t == "" {
-			continue
-		}
-		if _, ok := seen[t]; ok {
-			continue
-		}
-		seen[t] = struct{}{}
-		out = append(out, t)
-	}
-	if out == nil {
-		return []string{}
-	}
-	return out
 }
 
 // normalizeAutomationKey trims whitespace; blank/whitespace-only becomes nil (NULL).

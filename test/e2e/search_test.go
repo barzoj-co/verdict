@@ -233,7 +233,7 @@ func TestSearchFullTextFacets(t *testing.T) {
 		if !containsCode(byIssue, issueCase.Code) || len(byIssue) != 1 {
 			t.Fatalf("issue/provider facet: %v", codes(byIssue))
 		}
-		byTag := searchCases(t, mux, roTok.Secret, url.Values{"tag": {"smoke"}})
+		byTag := searchCases(t, mux, roTok.Secret, url.Values{"tags": {"smoke"}})
 		if !containsCode(byTag, titleCase.Code) {
 			t.Fatalf("tag facet missed: %v", codes(byTag))
 		}
@@ -250,7 +250,7 @@ func TestSearchFullTextFacets(t *testing.T) {
 			}
 		}
 		combined := searchCases(t, mux, roTok.Secret, url.Values{
-			"q": {"signup"}, "project": {"TMS"}, "status": {"active"}, "tag": {"auth"},
+			"q": {"signup"}, "project": {"TMS"}, "status": {"active"}, "tags": {"auth"},
 		})
 		if len(combined) != 1 || combined[0].Code != titleCase.Code {
 			t.Fatalf("combined facets: %v", codes(combined))

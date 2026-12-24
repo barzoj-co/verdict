@@ -15,6 +15,7 @@ import (
 var ToolNames = []string{
 	"list_projects",
 	"search_test_cases",
+	"list_tags",
 	"get_test_case",
 	"get_issue_coverage",
 	"get_run_summary",
@@ -40,6 +41,11 @@ func registerTools(server *mcp.Server, deps Deps) {
 		Name:        "search_test_cases",
 		Description: "Search test cases with full-text and facet filters",
 	}, s.searchTestCases)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "list_tags",
+		Description: "List distinct project tags with usage counts (optional prefix filter)",
+	}, s.listTags)
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_test_case",
@@ -133,17 +139,17 @@ func (s *toolServer) listProjects(ctx context.Context, _ *mcp.CallToolRequest, i
 }
 
 type searchTestCasesIn struct {
-	Q                  string `json:"q,omitempty"`
-	Project            string `json:"project,omitempty"`
-	Suite              string `json:"suite,omitempty"`
-	IncludeDescendants *bool  `json:"include_descendants,omitempty"`
-	Status             string `json:"status,omitempty"`
-	IssueKey           string `json:"issue_key,omitempty"`
-	Provider           string `json:"provider,omitempty"`
-	Tag                string `json:"tag,omitempty"`
-	HasAutomation      *bool  `json:"has_automation,omitempty"`
-	Limit              int    `json:"limit,omitempty"`
-	Cursor             string `json:"cursor,omitempty"`
+	Q                  string   `json:"q,omitempty"`
+	Project            string   `json:"project,omitempty"`
+	Suite              string   `json:"suite,omitempty"`
+	IncludeDescendants *bool    `json:"include_descendants,omitempty"`
+	Status             string   `json:"status,omitempty"`
+	IssueKey           string   `json:"issue_key,omitempty"`
+	Provider           string   `json:"provider,omitempty"`
+	Tags               []string `json:"tags,omitempty" jsonschema:"Match cases that have all of these tags (AND)"`
+	HasAutomation      *bool    `json:"has_automation,omitempty"`
+	Limit              int      `json:"limit,omitempty"`
+	Cursor             string   `json:"cursor,omitempty"`
 }
 
 func (s *toolServer) searchTestCases(ctx context.Context, _ *mcp.CallToolRequest, in searchTestCasesIn) (*mcp.CallToolResult, any, error) {
@@ -157,7 +163,7 @@ func (s *toolServer) searchTestCases(ctx context.Context, _ *mcp.CallToolRequest
 	items, next, err := s.deps.Search.SearchTestCases(ctx, p, service.SearchTestCasesInput{
 		Q: in.Q, Project: in.Project, Suite: in.Suite,
 		IncludeDescendants: in.IncludeDescendants, Status: in.Status,
-		IssueKey: in.IssueKey, Provider: in.Provider, Tag: in.Tag,
+		IssueKey: in.IssueKey, Provider: in.Provider, Tags: in.Tags,
 		HasAutomation: in.HasAutomation, Limit: in.Limit, Cursor: in.Cursor,
 	})
 	if res, _, mapErr := mapServiceError(err); mapErr != nil || res != nil {
@@ -172,6 +178,33 @@ func (s *toolServer) searchTestCases(ctx context.Context, _ *mcp.CallToolRequest
 		resp["next_cursor"] = next
 	}
 	return nil, resp, nil
+}
+
+type listTagsIn struct {
+	ProjectKey string `json:"project_key" jsonschema:"Project key"`
+	Q          string `json:"q,omitempty" jsonschema:"Optional case-insensitive prefix filter"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum items (default 50, max 200; values above 200 clamped to 200)"`
+}
+
+func (s *toolServer) listTags(ctx context.Context, _ *mcp.CallToolRequest, in listTagsIn) (*mcp.CallToolResult, any, error) {
+	p, errRes := principal(ctx)
+	if errRes != nil {
+		return errRes, nil, nil
+	}
+	if s.deps.Catalog == nil {
+		return toolError("Forbidden"), nil, nil
+	}
+	items, err := s.deps.Catalog.ListProjectTags(ctx, p, in.ProjectKey, service.ListProjectTagsInput{
+		Q: in.Q, Limit: in.Limit,
+	})
+	if res, _, mapErr := mapServiceError(err); mapErr != nil || res != nil {
+		return res, nil, mapErr
+	}
+	out := make([]any, 0, len(items))
+	for _, it := range items {
+		out = append(out, apiencode.MapProjectTag(it))
+	}
+	return nil, map[string]any{"items": out}, nil
 }
 
 type getTestCaseIn struct {
