@@ -102,7 +102,7 @@ func TestToolHandlersSuccessAndAuthz(t *testing.T) {
 	res, out, err = s.updateTestCase(ctx, nil, updateTestCaseIn{CaseRef: store.tc.Code, Version: &ver, Title: &title, Steps: &steps})
 	mustOK("update_test_case", res, out, err)
 
-	res, out, err = s.linkIssue(ctx, nil, linkIssueIn{CaseRef: store.tc.Code, Provider: "jira", IssueKey: "MCP-1"})
+	res, out, err = s.linkIssue(ctx, nil, linkIssueIn{CaseRef: store.tc.Code, Provider: "jira", IssueKey: "MCP-1", LinkType: "requirement"})
 	mustOK("link_issue", res, out, err)
 
 	res, out, err = s.createTestRun(ctx, nil, createTestRunIn{
@@ -183,7 +183,7 @@ func TestToolHandlersSuccessAndAuthz(t *testing.T) {
 			return empty.updateTestCase(ctx, nil, updateTestCaseIn{CaseRef: "x"})
 		},
 		func() (*sdkmcp.CallToolResult, any, error) {
-			return empty.linkIssue(ctx, nil, linkIssueIn{CaseRef: "x", Provider: "jira", IssueKey: "A-1"})
+			return empty.linkIssue(ctx, nil, linkIssueIn{CaseRef: "x", Provider: "jira", IssueKey: "A-1", LinkType: "requirement"})
 		},
 		func() (*sdkmcp.CallToolResult, any, error) {
 			return empty.createTestRun(ctx, nil, createTestRunIn{ProjectKey: "TMS", Name: "n", Source: "manual"})

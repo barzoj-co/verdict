@@ -12,7 +12,7 @@ import (
 )
 
 func TestActiveCatalogShape(t *testing.T) {
-	const wantLen = 86
+	const wantLen = 98
 	if len(tmscatalog.Active) != wantLen {
 		t.Fatalf("Active length: got %d want %d", len(tmscatalog.Active), wantLen)
 	}
@@ -20,17 +20,10 @@ func TestActiveCatalogShape(t *testing.T) {
 	if !r.OK() {
 		t.Fatal(r.Error())
 	}
-	for i := 0; i < 70; i++ {
+	for i := 0; i < wantLen; i++ {
 		want := "TC-TMS-" + strconv.Itoa(i+1)
 		if tmscatalog.Active[i].Code != want {
 			t.Fatalf("Active[%d].Code=%q want %q", i, tmscatalog.Active[i].Code, want)
-		}
-	}
-	for i, n := range []int{83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98} {
-		want := "TC-TMS-" + strconv.Itoa(n)
-		got := tmscatalog.Active[70+i].Code
-		if got != want {
-			t.Fatalf("Active[%d].Code=%q want %q", 70+i, got, want)
 		}
 	}
 }
@@ -41,7 +34,7 @@ func TestE2EDeclaresEveryActiveCatalogKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collect: %v", err)
 	}
-	const wantLen = 86
+	const wantLen = 98
 	if len(declared) != wantLen {
 		t.Fatalf("declared call sites %d; want exactly %d (strict 1:1 with Active)", len(declared), wantLen)
 	}

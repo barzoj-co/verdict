@@ -15,10 +15,10 @@ import (
 
 // IssueLinkStore is the persistence surface for issue links and coverage.
 type IssueLinkStore interface {
-	ListIssueLinks(ctx context.Context, tenantID uuid.UUID, caseRef string) ([]postgres.IssueLink, error)
+	ListIssueLinks(ctx context.Context, tenantID uuid.UUID, caseRef string, linkType string) ([]postgres.IssueLink, error)
 	CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef string, in postgres.CreateIssueLinkInput, actor, actorType string) (*postgres.CreateIssueLinkResult, error)
 	DeleteIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef string, linkID uuid.UUID, actor, actorType string) error
-	DistinctProvidersForIssue(ctx context.Context, tenantID uuid.UUID, issueKey string, acID *string, restrict bool, allowedIDs []uuid.UUID) ([]string, error)
+	DistinctProvidersForIssue(ctx context.Context, tenantID uuid.UUID, issueKey string, linkType string, acID *string, restrict bool, allowedIDs []uuid.UUID) ([]string, error)
 	GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p postgres.IssueCoverageParams) (*postgres.IssueCoverage, error)
 	GetTestCaseByRef(ctx context.Context, tenantID uuid.UUID, ref string, includeDeleted bool) (*postgres.TestCase, error)
 }
@@ -46,6 +46,7 @@ func (e *AmbiguousProvidersError) Is(target error) bool {
 type CreateIssueLinkInput struct {
 	Provider string
 	IssueKey string
+	LinkType string
 	ACID     *string
 	URL      *string
 }
@@ -67,24 +68,50 @@ func (s *IssueLinkService) registry() *issueprovider.Registry {
 	return issueprovider.NewRegistry()
 }
 
+func normalizeIssueLinkType(raw string, required bool) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		if required {
+			return "", fmt.Errorf("%w: link_type is required", ErrInvalid)
+		}
+		return "", nil
+	}
+	switch trimmed {
+	case postgres.IssueLinkTypeRequirement, postgres.IssueLinkTypeBug:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("%w: link_type must be requirement or bug", ErrInvalid)
+	}
+}
+
 // ListIssueLinks lists active links for a visible live test case.
-func (s *IssueLinkService) ListIssueLinks(ctx context.Context, p *auth.Principal, caseRef string) ([]postgres.IssueLink, error) {
+// linkType may be empty (all roles) or requirement|bug.
+func (s *IssueLinkService) ListIssueLinks(ctx context.Context, p *auth.Principal, caseRef string, linkType string) ([]postgres.IssueLink, error) {
 	if err := requireCatalogRead(p); err != nil {
 		return nil, err
 	}
 	if err := s.authorizeCase(ctx, p, caseRef); err != nil {
 		return nil, err
 	}
-	items, err := s.Store.ListIssueLinks(ctx, p.TenantID, caseRef)
+	normalized, err := normalizeIssueLinkType(linkType, false)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.Store.ListIssueLinks(ctx, p.TenantID, caseRef, normalized)
 	return items, mapStoreErr(err)
 }
 
-// CreateIssueLink attaches a link (idempotent among active rows).
+// CreateIssueLink attaches a link (idempotent among active rows of the same link_type).
 func (s *IssueLinkService) CreateIssueLink(ctx context.Context, p *auth.Principal, caseRef string, in CreateIssueLinkInput) (*postgres.CreateIssueLinkResult, error) {
 	if err := requireCatalogWrite(p); err != nil {
 		return nil, err
 	}
 	if err := s.authorizeCase(ctx, p, caseRef); err != nil {
+		return nil, err
+	}
+
+	linkType, err := normalizeIssueLinkType(in.LinkType, true)
+	if err != nil {
 		return nil, err
 	}
 
@@ -120,6 +147,7 @@ func (s *IssueLinkService) CreateIssueLink(ctx context.Context, p *auth.Principa
 	result, err := s.Store.CreateIssueLink(ctx, p.TenantID, caseRef, postgres.CreateIssueLinkInput{
 		Provider:           provider,
 		IssueKey:           issueKey,
+		LinkType:           linkType,
 		ACID:               acID,
 		URL:                linkURL,
 		VerificationStatus: string(verification.Status),
@@ -140,13 +168,26 @@ func (s *IssueLinkService) DeleteIssueLink(ctx context.Context, p *auth.Principa
 }
 
 // GetIssueCoverage returns cross-project coverage for an issue.
-func (s *IssueLinkService) GetIssueCoverage(ctx context.Context, p *auth.Principal, issueKey string, provider *string, acID *string, branch *string, lastN *int) (*postgres.IssueCoverage, error) {
+// When linkType is empty, defaults to requirement so bug backlinks are excluded.
+func (s *IssueLinkService) GetIssueCoverage(ctx context.Context, p *auth.Principal, issueKey string, provider *string, linkType *string, acID *string, branch *string, lastN *int) (*postgres.IssueCoverage, error) {
 	if err := requireCoverageRead(p); err != nil {
 		return nil, err
 	}
 	issueKey = strings.TrimSpace(issueKey)
 	if issueKey == "" {
 		return nil, fmt.Errorf("%w: issue_key is required", ErrInvalid)
+	}
+
+	rawLinkType := ""
+	if linkType != nil {
+		rawLinkType = *linkType
+	}
+	resolvedLinkType, err := normalizeIssueLinkType(rawLinkType, false)
+	if err != nil {
+		return nil, err
+	}
+	if resolvedLinkType == "" {
+		resolvedLinkType = postgres.IssueLinkTypeRequirement
 	}
 
 	var acFilter *string
@@ -163,6 +204,7 @@ func (s *IssueLinkService) GetIssueCoverage(ctx context.Context, p *auth.Princip
 		// Explicit empty allowlist: nothing visible.
 		return &postgres.IssueCoverage{
 			IssueKey: issueKey,
+			LinkType: resolvedLinkType,
 			ACID:     acFilter,
 			Cases:    []postgres.IssueCoverageCase{},
 		}, nil
@@ -175,7 +217,7 @@ func (s *IssueLinkService) GetIssueCoverage(ctx context.Context, p *auth.Princip
 			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 	} else {
-		candidates, err := s.Store.DistinctProvidersForIssue(ctx, p.TenantID, issueKey, acFilter, restrict, allowed)
+		candidates, err := s.Store.DistinctProvidersForIssue(ctx, p.TenantID, issueKey, resolvedLinkType, acFilter, restrict, allowed)
 		if err != nil {
 			return nil, mapStoreErr(err)
 		}
@@ -187,6 +229,7 @@ func (s *IssueLinkService) GetIssueCoverage(ctx context.Context, p *auth.Princip
 			}
 			return &postgres.IssueCoverage{
 				IssueKey: issueKey,
+				LinkType: resolvedLinkType,
 				ACID:     acFilter,
 				Branch:   branchVal,
 				Cases:    []postgres.IssueCoverageCase{},
@@ -201,6 +244,7 @@ func (s *IssueLinkService) GetIssueCoverage(ctx context.Context, p *auth.Princip
 	params := postgres.IssueCoverageParams{
 		IssueKey:   issueKey,
 		Provider:   resolvedProvider,
+		LinkType:   resolvedLinkType,
 		ACID:       acFilter,
 		Restrict:   restrict,
 		AllowedIDs: allowed,

@@ -134,12 +134,12 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		declareAutomationKey(t, "e2e.issue.unverified_without_adapter")
 		// REQ-ISS-001: multi-provider acceptance + slug/key/url validation
 		accepted := []map[string]any{
-			{"provider": "jira", "issue_key": "BCKND-426", "ac_id": "AC2", "url": "https://example.test/browse/BCKND-426"},
-			{"provider": "github", "issue_key": "acme-co/tms#12"},
-			{"provider": "bitbucket", "issue_key": "team/repo#7"},
-			{"provider": "asana", "issue_key": "120987654321"},
-			{"provider": "linear", "issue_key": "ENG-99"},
-			{"provider": "custom", "issue_key": "ANY-1"},
+			{"provider": "jira", "issue_key": "BCKND-426", "link_type": "requirement", "ac_id": "AC2", "url": "https://example.test/browse/BCKND-426"},
+			{"provider": "github", "issue_key": "acme-co/tms#12", "link_type": "requirement"},
+			{"provider": "bitbucket", "issue_key": "team/repo#7", "link_type": "requirement"},
+			{"provider": "asana", "issue_key": "120987654321", "link_type": "requirement"},
+			{"provider": "linear", "issue_key": "ENG-99", "link_type": "requirement"},
+			{"provider": "custom", "issue_key": "ANY-1", "link_type": "requirement"},
 		}
 		for _, body := range accepted {
 			rec := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, body)
@@ -168,31 +168,31 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		}
 
 		badSlug := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "Bad_Slug", "issue_key": "X-1",
+			"provider": "Bad_Slug", "issue_key": "X-1", "link_type": "requirement",
 		})
 		if badSlug.Code != http.StatusBadRequest {
 			t.Fatalf("bad slug: %d", badSlug.Code)
 		}
 		badJira := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "jira", "issue_key": "bcknd-426",
+			"provider": "jira", "issue_key": "bcknd-426", "link_type": "requirement",
 		})
 		if badJira.Code != http.StatusBadRequest {
 			t.Fatalf("bad jira key: %d", badJira.Code)
 		}
 		badGH := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "github", "issue_key": "not-a-key",
+			"provider": "github", "issue_key": "not-a-key", "link_type": "requirement",
 		})
 		if badGH.Code != http.StatusBadRequest {
 			t.Fatalf("bad github key: %d", badGH.Code)
 		}
 		badURL := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "custom", "issue_key": "URL-1", "url": "ftp://example.test/x",
+			"provider": "custom", "issue_key": "URL-1", "link_type": "requirement", "url": "ftp://example.test/x",
 		})
 		if badURL.Code != http.StatusBadRequest {
 			t.Fatalf("bad url: %d", badURL.Code)
 		}
 		unknown := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "figma", "issue_key": "file-1",
+			"provider": "figma", "issue_key": "file-1", "link_type": "requirement",
 		})
 		if unknown.Code != http.StatusCreated {
 			t.Fatalf("unknown well-formed slug: %d %s", unknown.Code, unknown.Body.String())
@@ -210,7 +210,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		// Catalog TC-TMS-26 covers multi-provider / cross-project linking (not coverage);
 		// declareAutomationKey for that key lives only on TC-TMS-26_generic_link_model_and_validation.
 		rec := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "github", "issue_key": "acme-co/core#42",
+			"provider": "github", "issue_key": "acme-co/core#42", "link_type": "requirement",
 		})
 		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
 			t.Fatalf("link github core: %d %s", rec.Code, rec.Body.String())
@@ -221,7 +221,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		mustDecode(t, rec.Body, &first)
 
 		dup := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "github", "issue_key": "acme-co/core#42",
+			"provider": "github", "issue_key": "acme-co/core#42", "link_type": "requirement",
 		})
 		if dup.Code != http.StatusOK {
 			t.Fatalf("idempotent duplicate should be 200: %d %s", dup.Code, dup.Body.String())
@@ -236,20 +236,20 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 
 		// BCKND case also links same jira issue (cross-project).
 		cross := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+bckndCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "jira", "issue_key": "BCKND-426", "ac_id": "AC2",
+			"provider": "jira", "issue_key": "BCKND-426", "link_type": "requirement", "ac_id": "AC2",
 		})
 		if cross.Code != http.StatusCreated {
 			t.Fatalf("cross project link: %d %s", cross.Code, cross.Body.String())
 		}
 
 		denyRO := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", roTok.Secret, map[string]any{
-			"provider": "custom", "issue_key": "RO-1",
+			"provider": "custom", "issue_key": "RO-1", "link_type": "requirement",
 		})
 		if denyRO.Code != http.StatusForbidden {
 			t.Fatalf("ro write: %d", denyRO.Code)
 		}
 		denyCI := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", ciTok.Secret, map[string]any{
-			"provider": "custom", "issue_key": "CI-1",
+			"provider": "custom", "issue_key": "CI-1", "link_type": "requirement",
 		})
 		if denyCI.Code != http.StatusForbidden {
 			t.Fatalf("ci write: %d", denyCI.Code)
@@ -288,7 +288,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 
 		// Re-link creates a fresh active row.
 		relink := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "github", "issue_key": "acme-co/core#42",
+			"provider": "github", "issue_key": "acme-co/core#42", "link_type": "requirement",
 		})
 		if relink.Code != http.StatusCreated {
 			t.Fatalf("re-link: %d %s", relink.Code, relink.Body.String())
@@ -325,7 +325,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 
 		// Also link other tenant with same key — must not leak.
 		mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+otherCaseBody.Code+"/issue-links", adminB.Secret, map[string]any{
-			"provider": "jira", "issue_key": "BCKND-426", "ac_id": "AC2",
+			"provider": "jira", "issue_key": "BCKND-426", "link_type": "requirement", "ac_id": "AC2",
 		})
 
 		cov := mustJSON(t, mux, http.MethodGet, "/v1/issues/coverage?provider=jira&issue_key=BCKND-426&ac_id=AC2&last_n=2", roTok.Secret, nil)
@@ -386,10 +386,10 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		// Make BCKND-426 ambiguous without ac_id by also linking github with same key? Can't — different key formats.
 		// Link custom with same key "SHARED-1" on two providers.
 		mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "custom", "issue_key": "SHARED-1",
+			"provider": "custom", "issue_key": "SHARED-1", "link_type": "requirement",
 		})
 		mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+bckndCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "asana", "issue_key": "SHARED-1",
+			"provider": "asana", "issue_key": "SHARED-1", "link_type": "requirement",
 		})
 		amb := mustJSON(t, mux, http.MethodGet, "/v1/issues/coverage?issue_key=SHARED-1", roTok.Secret, nil)
 		if amb.Code != http.StatusConflict {
@@ -456,7 +456,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		// TC-TMS-26_generic_link_model_and_validation (unknown provider → unverified).
 		declareAutomationKey(t, "e2e.issue.no_tracker_writeback")
 		verified := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "jira", "issue_key": "OK-1",
+			"provider": "jira", "issue_key": "OK-1", "link_type": "requirement",
 		})
 		if verified.Code != http.StatusCreated {
 			t.Fatalf("verified write: %d %s", verified.Code, verified.Body.String())
@@ -470,7 +470,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		}
 
 		nf := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "jira", "issue_key": "MISS-404",
+			"provider": "jira", "issue_key": "MISS-404", "link_type": "requirement",
 		})
 		if nf.Code != http.StatusCreated {
 			t.Fatalf("not_found must not fail write: %d %s", nf.Code, nf.Body.String())
@@ -481,7 +481,7 @@ func TestIssueLinksAndCoverage(t *testing.T) {
 		}
 
 		outage := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+andrCaseBody.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "jira", "issue_key": "DOWN-1",
+			"provider": "jira", "issue_key": "DOWN-1", "link_type": "requirement",
 		})
 		if outage.Code != http.StatusCreated {
 			t.Fatalf("outage must not fail write: %d %s", outage.Code, outage.Body.String())

@@ -846,6 +846,9 @@ model CreateIssueLinkRequest {
   @maxLength(256)
   issue_key: string;
 
+  @doc("Internal link role: requirement (coverage) or bug (defect backlink). Required. External ticket type is never inspected.")
+  link_type: IssueLinkType;
+
   @doc("Optional acceptance-criteria id; empty string is treated as absent.")
   ac_id?: string;
 
@@ -857,16 +860,23 @@ model CreateIssueLinkRequest {
 @get
 @operationId("listIssueLinks")
 @summary("List issue links for a test case")
-@doc("List active (non-soft-deleted) external issue links for a test case. Requires agent:ro, agent:rw, or admin. ci:ingest is denied.")
+@doc("List active (non-soft-deleted) external issue links for a test case. Optional link_type filters to requirement or bug. Requires agent:ro, agent:rw, or admin. ci:ingest is denied.")
 op listIssueLinks(
   @path
   @doc("Case UUID or TC-<KEY>-<n> code.")
   caseRef: string,
+
+  @query
+  @doc("Optional filter by internal link role.")
+  link_type?: IssueLinkType,
 ): {
   @statusCode statusCode: 200;
   @body body: {
     items: IssueLink[];
   };
+} | {
+  @statusCode statusCode: 400;
+  @body body: ProblemDetails;
 } | {
   @statusCode statusCode: 401;
   @body body: ProblemDetails;
@@ -882,7 +892,7 @@ op listIssueLinks(
 @post
 @operationId("createIssueLink")
 @summary("Attach an issue link")
-@doc("Create or re-attach an external issue link. Idempotent among active links on (provider, issue_key, ac_id). Soft-unlinked rows are retained; re-linking inserts a fresh active row. Optional provider adapters set verification_status but never fail the write. Requires agent:rw or admin.")
+@doc("Create or re-attach an external issue link. Idempotent among active links on (provider, issue_key, link_type, ac_id). Soft-unlinked rows are retained; re-linking inserts a fresh active row. A case may hold both a requirement and a bug link to the same external key. Optional provider adapters set verification_status but never fail the write. Requires agent:rw or admin.")
 op createIssueLink(
   @path
   @doc("Case UUID or TC-<KEY>-<n> code.")
@@ -1583,7 +1593,7 @@ op listFlakyTests(
 @get
 @operationId("getIssueCoverage")
 @summary("Cross-project issue coverage")
-@doc("Coverage by (provider, issue_key) across the caller's visible projects. Bare issue_key resolves when a single provider matches; otherwise 409 lists candidate_providers. Readable by agent:ro, agent:rw, admin, and ci:ingest.")
+@doc("Coverage by (provider, issue_key, link_type) across the caller's visible projects. Defaults to link_type=requirement so bug backlinks never pollute requirement coverage. Bare issue_key resolves when a single provider matches for that link_type; otherwise 409 lists candidate_providers. Readable by agent:ro, agent:rw, admin, and ci:ingest.")
 op getIssueCoverage(
   @query
   @doc("Issue key to resolve (required).")
@@ -1591,8 +1601,12 @@ op getIssueCoverage(
   issue_key: string,
 
   @query
-  @doc("Optional provider slug. When omitted, bare issue_key must match a single provider in scope.")
+  @doc("Optional provider slug. When omitted, bare issue_key must match a single provider in scope for the requested link_type.")
   provider?: IssueProviderSlug,
+
+  @query
+  @doc("Internal link role to cover. Defaults to requirement. Pass bug to summarize defect backlinks only.")
+  link_type?: IssueLinkType,
 
   @query
   @doc("Optional acceptance-criteria filter.")
