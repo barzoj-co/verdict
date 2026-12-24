@@ -85,7 +85,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 			"case_id": c1.ID, "status": "passed",
 		})
 		mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+c1.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "jira", "issue_key": "MCP-1",
+			"provider": "jira", "issue_key": "MCP-1", "link_type": "requirement",
 		})
 
 		// list_projects
@@ -215,10 +215,20 @@ func TestMCPStreamableHTTP(t *testing.T) {
 		}
 		assertJSONEqual(t, "submit_test_result", restPage.Items[0], mcpResult)
 
-		// link_issue
+		// link_issue (requirement + bug roles; MCP/REST parity for typed links)
+		declareAutomationKey(t, "e2e.issue.typed_link_mcp_parity")
 		mcpLink := mcpCallOK(t, session, "link_issue", map[string]any{
-			"case_ref": c2.Code, "provider": "github", "issue_key": "acme/repo#42",
+			"case_ref": c2.Code, "provider": "github", "issue_key": "acme/repo#42", "link_type": "requirement",
 		})
+		_ = mcpCallOK(t, session, "link_issue", map[string]any{
+			"case_ref": c2.Code, "provider": "github", "issue_key": "acme/repo#42", "link_type": "bug",
+		})
+		mcpBugCov := mcpCallOK(t, session, "get_issue_coverage", map[string]any{
+			"issue_key": "acme/repo#42", "provider": "github", "link_type": "bug",
+		})
+		if !jsonContains(mustMarshal(t, mcpBugCov), `"link_type":"bug"`) {
+			t.Fatalf("mcp bug coverage missing link_type: %v", mcpBugCov)
+		}
 		restLinks := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+c2.Code+"/issue-links", rwTok.Secret, nil)
 		if restLinks.Code != http.StatusOK {
 			t.Fatalf("rest links: %d", restLinks.Code)
@@ -304,7 +314,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 			"case_ref": c1.Code, "title": "ro-should-fail",
 		})
 		assertMCPForbidden("link_issue", map[string]any{
-			"case_ref": c1.Code, "provider": "jira", "issue_key": "RO-1",
+			"case_ref": c1.Code, "provider": "jira", "issue_key": "RO-1", "link_type": "requirement",
 		})
 		assertMCPForbidden("create_test_run", map[string]any{
 			"project_key": "TMS", "name": "ro-run", "source": "manual", "case_ids": []string{c1.ID},
@@ -336,7 +346,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 		}{
 			{"create_test_case", map[string]any{"project_key": "TMS", "title": "ci-should-fail", "status": "active"}},
 			{"update_test_case", map[string]any{"case_ref": c1.Code, "title": "ci-should-fail"}},
-			{"link_issue", map[string]any{"case_ref": c1.Code, "provider": "jira", "issue_key": "CI-1"}},
+			{"link_issue", map[string]any{"case_ref": c1.Code, "provider": "jira", "issue_key": "CI-1", "link_type": "requirement"}},
 			{"create_test_run", map[string]any{"project_key": "TMS", "name": "ci-manual", "source": "manual", "case_ids": []string{c1.ID}}},
 			{"submit_test_result", map[string]any{"run_id": manualRun.ID, "case_id": c1.ID, "status": "passed"}},
 		} {
@@ -354,7 +364,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 		}{
 			{http.MethodPost, "/v1/projects/TMS/test-cases", map[string]any{"title": "ci-rest-fail"}},
 			{http.MethodPatch, "/v1/test-cases/" + c1.Code, map[string]any{"title": "ci-rest-fail"}},
-			{http.MethodPost, "/v1/test-cases/" + c1.Code + "/issue-links", map[string]any{"provider": "jira", "issue_key": "CI-REST-1"}},
+			{http.MethodPost, "/v1/test-cases/" + c1.Code + "/issue-links", map[string]any{"provider": "jira", "issue_key": "CI-REST-1", "link_type": "requirement"}},
 			{http.MethodPost, "/v1/projects/TMS/runs", map[string]any{"name": "ci-rest-manual", "source": "manual", "case_ids": []string{c1.ID}}},
 			{http.MethodPost, "/v1/runs/" + manualRun.ID + "/results", map[string]any{"case_id": c1.ID, "status": "passed"}},
 		} {
@@ -434,7 +444,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 			"title": "coverage case", "status": "active", "suite_ref": suite.Code,
 		})
 		linkJira := mcpCallOK(t, session, "link_issue", map[string]any{
-			"case_ref": cGeneric.Code, "provider": "jira", "issue_key": "COV-99",
+			"case_ref": cGeneric.Code, "provider": "jira", "issue_key": "COV-99", "link_type": "requirement",
 		})
 		var linkBody struct {
 			Provider string `json:"provider"`
@@ -447,7 +457,7 @@ func TestMCPStreamableHTTP(t *testing.T) {
 
 		// Generic tracker provider also works.
 		_ = mcpCallOK(t, session, "link_issue", map[string]any{
-			"case_ref": cGeneric.Code, "provider": "linear", "issue_key": "LIN-7",
+			"case_ref": cGeneric.Code, "provider": "linear", "issue_key": "LIN-7", "link_type": "requirement",
 		})
 
 		cov := mcpCallOK(t, session, "get_issue_coverage", map[string]any{

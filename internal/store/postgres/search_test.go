@@ -63,7 +63,7 @@ func TestSearchStoreCasesAndSuites(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
-		Provider: "jira", IssueKey: "ANDR-17", VerificationStatus: "unverified", CreatedBy: actor,
+		Provider: "jira", IssueKey: "ANDR-17", LinkType: postgres.IssueLinkTypeRequirement, VerificationStatus: "unverified", CreatedBy: actor,
 	}, actor, actorType)
 	if err != nil {
 		t.Fatal(err)
@@ -277,7 +277,7 @@ func TestSearchStoreFuzzyTypoTolerance(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = store.CreateIssueLink(ctx, tenantID, linkedCase.Code, postgres.CreateIssueLinkInput{
-		Provider: "jira", IssueKey: "ANDR-17", VerificationStatus: "unverified", CreatedBy: actor,
+		Provider: "jira", IssueKey: "ANDR-17", LinkType: postgres.IssueLinkTypeRequirement, VerificationStatus: "unverified", CreatedBy: actor,
 	}, actor, actorType)
 	if err != nil {
 		t.Fatal(err)

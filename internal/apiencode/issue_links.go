@@ -12,6 +12,7 @@ func MapIssueLink(l service.IssueLink) publicapi.VerdictCommonIssueLink {
 		TestCaseCode:       l.TestCaseCode,
 		Provider:           l.Provider,
 		IssueKey:           l.IssueKey,
+		LinkType:           publicapi.VerdictCommonIssueLinkType(l.LinkType),
 		AcId:               l.ACID,
 		Url:                l.URL,
 		VerificationStatus: publicapi.VerdictCommonVerificationStatus(l.VerificationStatus),
@@ -23,6 +24,7 @@ func MapIssueLink(l service.IssueLink) publicapi.VerdictCommonIssueLink {
 func MapIssueCoverage(c service.IssueCoverage) publicapi.VerdictCommonIssueCoverage {
 	out := publicapi.VerdictCommonIssueCoverage{
 		IssueKey: c.IssueKey,
+		LinkType: publicapi.VerdictCommonIssueLinkType(c.LinkType),
 		AcId:     c.ACID,
 		Cases:    make([]publicapi.VerdictCommonIssueCoverageCase, 0, len(c.Cases)),
 		Summary: publicapi.VerdictCommonIssueCoverageSummary{

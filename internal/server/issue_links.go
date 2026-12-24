@@ -18,11 +18,17 @@ func (a *PublicAPI) ListIssueLinks(ctx context.Context, request publicapi.ListIs
 	if a.IssueLinks == nil {
 		return publicapi.ListIssueLinks403JSONResponse(problem("Forbidden", 403)), nil
 	}
-	items, err := a.IssueLinks.ListIssueLinks(ctx, p, request.CaseRef)
+	linkType := ""
+	if request.Params.LinkType != nil {
+		linkType = string(*request.Params.LinkType)
+	}
+	items, err := a.IssueLinks.ListIssueLinks(ctx, p, request.CaseRef, linkType)
 
 	if err != nil {
 		if m, ok := MapError(err); ok {
 			switch m.Status {
+			case 400:
+				return publicapi.ListIssueLinks400JSONResponse(m.Public()), nil
 			case 401:
 				return publicapi.ListIssueLinks401JSONResponse(m.Public()), nil
 			case 403:
@@ -52,6 +58,7 @@ func (a *PublicAPI) CreateIssueLink(ctx context.Context, request publicapi.Creat
 	in := service.CreateIssueLinkInput{
 		Provider: request.Body.Provider,
 		IssueKey: request.Body.IssueKey,
+		LinkType: string(request.Body.LinkType),
 		ACID:     request.Body.AcId,
 		URL:      request.Body.Url,
 	}
@@ -120,12 +127,17 @@ func (a *PublicAPI) GetIssueCoverage(ctx context.Context, request publicapi.GetI
 		s := *request.Params.Provider
 		provider = &s
 	}
+	var linkType *string
+	if request.Params.LinkType != nil {
+		s := string(*request.Params.LinkType)
+		linkType = &s
+	}
 	var lastN *int
 	if request.Params.LastN != nil {
 		n := int(*request.Params.LastN)
 		lastN = &n
 	}
-	out, err := a.IssueLinks.GetIssueCoverage(ctx, p, request.Params.IssueKey, provider, request.Params.AcId, request.Params.Branch, lastN)
+	out, err := a.IssueLinks.GetIssueCoverage(ctx, p, request.Params.IssueKey, provider, linkType, request.Params.AcId, request.Params.Branch, lastN)
 
 	if err != nil {
 		if m, ok := MapError(err); ok {

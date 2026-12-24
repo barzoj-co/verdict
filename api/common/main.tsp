@@ -363,6 +363,12 @@ union VerificationStatus {
   notFound: "not_found",
 }
 
+@doc("Internal link role for an external tracker item attached to a test case. Tracker ticket type is opaque; this is Verdict's relation only.")
+union IssueLinkType {
+  requirement: "requirement",
+  bug: "bug",
+}
+
 @doc("Latest or historical result status for coverage, including not-run when absent.")
 union CoverageResultStatus {
   passed: "passed",
@@ -374,7 +380,7 @@ union CoverageResultStatus {
   notRun: "not-run",
 }
 
-@doc("External tracker link attached to a test case (REQ-ISS-001).")
+@doc("External tracker link attached to a test case (REQ-ISS-001). link_type is Verdict's internal role (requirement coverage vs bug backlink); external ticket type is never inspected.")
 model IssueLink {
   @doc("Link identifier.")
   id: uuid;
@@ -390,6 +396,9 @@ model IssueLink {
 
   @doc("Issue key in the tracker's native format.")
   issue_key: string;
+
+  @doc("Internal link role: requirement (coverage) or bug (defect backlink).")
+  link_type: IssueLinkType;
 
   @doc("Optional acceptance-criteria identifier (e.g. AC2).")
   ac_id?: string;
@@ -468,6 +477,9 @@ model IssueCoverage {
 
   @doc("Requested issue key.")
   issue_key: string;
+
+  @doc("Link role used for this coverage query (default requirement). Bug links are excluded from requirement coverage.")
+  link_type: IssueLinkType;
 
   @doc("Optional AC filter applied.")
   ac_id?: string;

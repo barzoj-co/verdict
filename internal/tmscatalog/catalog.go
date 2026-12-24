@@ -7,9 +7,9 @@ type Case struct {
 	Key  string
 }
 
-// Active is the dogfooding catalog seeded into the TMS project (TC-TMS-1..70 plus
-// TC-TMS-83..98 tags suite). Kept in-repo so CI can enforce ENG-E2E 1:1 coverage
-// without calling a live host.
+// Active is the dogfooding catalog seeded into the TMS project (TC-TMS-1..70,
+// TC-TMS-71..82 typed issue links, TC-TMS-83..98 tags suite). Kept in-repo so CI
+// can enforce ENG-E2E 1:1 coverage without calling a live host.
 var Active = []Case{
 	{Code: "TC-TMS-1", Key: "e2e.model.full_crud_via_api_only"},
 	{Code: "TC-TMS-2", Key: "e2e.model.no_level_field"},
@@ -81,6 +81,18 @@ var Active = []Case{
 	{Code: "TC-TMS-68", Key: "e2e.storage.audit_and_revisions_append_only"},
 	{Code: "TC-TMS-69", Key: "e2e.storage.app_role_cannot_delete_or_update_audit"},
 	{Code: "TC-TMS-70", Key: "e2e.mcp.issue_link_and_coverage_tools"},
+	{Code: "TC-TMS-71", Key: "e2e.issue.typed_link_create_list_idempotency"},
+	{Code: "TC-TMS-72", Key: "e2e.issue.bug_excluded_from_requirement_coverage"},
+	{Code: "TC-TMS-73", Key: "e2e.issue.same_key_both_roles"},
+	{Code: "TC-TMS-74", Key: "e2e.issue.coverage_link_type_filter"},
+	{Code: "TC-TMS-75", Key: "e2e.issue.typed_link_tenant_isolation"},
+	{Code: "TC-TMS-76", Key: "e2e.issue.typed_link_missing_type_rejected"},
+	{Code: "TC-TMS-77", Key: "e2e.issue.typed_link_list_filter"},
+	{Code: "TC-TMS-78", Key: "e2e.issue.bare_key_ignores_bug_only_providers"},
+	{Code: "TC-TMS-79", Key: "e2e.issue.bug_soft_unlink_retained"},
+	{Code: "TC-TMS-80", Key: "e2e.issue.typed_link_mcp_parity"},
+	{Code: "TC-TMS-81", Key: "e2e.issue.typed_link_invalid_type_rejected"},
+	{Code: "TC-TMS-82", Key: "e2e.issue.typed_link_upgrade_backfill"},
 	{Code: "TC-TMS-83", Key: "e2e.tags.create_omit_empty"},
 	{Code: "TC-TMS-84", Key: "e2e.tags.create_empty_array"},
 	{Code: "TC-TMS-85", Key: "e2e.tags.create_one"},

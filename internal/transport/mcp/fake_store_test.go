@@ -50,8 +50,8 @@ func newMemStore() *memStore {
 	}
 	s.link = postgres.IssueLink{
 		ID: uuid.New(), TestCaseID: caseID, TestCaseCode: "TC-TMS-1",
-		Provider: "jira", IssueKey: "MCP-1", VerificationStatus: "unverified",
-		CreatedAt: now, CreatedBy: "rw",
+		Provider: "jira", IssueKey: "MCP-1", LinkType: postgres.IssueLinkTypeRequirement,
+		VerificationStatus: "unverified", CreatedAt: now, CreatedBy: "rw",
 	}
 	return s
 }
@@ -168,7 +168,7 @@ func (s *memStore) SearchSuites(context.Context, uuid.UUID, postgres.SearchSuite
 	return []postgres.TestSuite{s.suite}, "", nil
 }
 
-func (s *memStore) ListIssueLinks(context.Context, uuid.UUID, string) ([]postgres.IssueLink, error) {
+func (s *memStore) ListIssueLinks(context.Context, uuid.UUID, string, string) ([]postgres.IssueLink, error) {
 	return []postgres.IssueLink{s.link}, nil
 }
 func (s *memStore) CreateIssueLink(context.Context, uuid.UUID, string, postgres.CreateIssueLinkInput, string, string) (*postgres.CreateIssueLinkResult, error) {
@@ -177,12 +177,12 @@ func (s *memStore) CreateIssueLink(context.Context, uuid.UUID, string, postgres.
 func (s *memStore) DeleteIssueLink(context.Context, uuid.UUID, string, uuid.UUID, string, string) error {
 	return nil
 }
-func (s *memStore) DistinctProvidersForIssue(context.Context, uuid.UUID, string, *string, bool, []uuid.UUID) ([]string, error) {
+func (s *memStore) DistinctProvidersForIssue(context.Context, uuid.UUID, string, string, *string, bool, []uuid.UUID) ([]string, error) {
 	return []string{"jira"}, nil
 }
 func (s *memStore) GetIssueCoverage(_ context.Context, _ uuid.UUID, p postgres.IssueCoverageParams) (*postgres.IssueCoverage, error) {
 	return &postgres.IssueCoverage{
-		Provider: p.Provider, IssueKey: p.IssueKey, Branch: p.Branch,
+		Provider: p.Provider, IssueKey: p.IssueKey, LinkType: p.LinkType, Branch: p.Branch,
 		Cases: []postgres.IssueCoverageCase{{
 			TestCaseID: s.tc.ID, TestCaseCode: s.tc.Code, ProjectKey: s.project.Key,
 			Provider: p.Provider, IssueKey: p.IssueKey, LatestStatus: "not-run",

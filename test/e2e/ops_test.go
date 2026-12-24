@@ -51,7 +51,7 @@ func TestOpsPerformance100kCases(t *testing.T) {
 		"automation_key": "perf.seed", "tags": []string{"perf"},
 	})
 	link := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+seed.Code+"/issue-links", rwTok.Secret, map[string]any{
-		"provider": "jira", "issue_key": "PERF-1",
+		"provider": "jira", "issue_key": "PERF-1", "link_type": "requirement",
 	})
 	if link.Code != http.StatusCreated && link.Code != http.StatusOK {
 		t.Fatalf("issue link: %d %s", link.Code, link.Body.String())

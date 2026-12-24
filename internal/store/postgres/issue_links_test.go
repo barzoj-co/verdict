@@ -52,7 +52,7 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 	ac := "AC2"
 	url := "https://example.test/browse/BCKND-426"
 	created, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
-		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac, URL: &url,
+		Provider: "jira", IssueKey: "BCKND-426", LinkType: postgres.IssueLinkTypeRequirement, ACID: &ac, URL: &url,
 		VerificationStatus: "unverified", CreatedBy: actor,
 	}, actor, actorType)
 	if err != nil || !created.Created {
@@ -60,13 +60,13 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 	}
 
 	dup, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
-		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac, VerificationStatus: "verified", CreatedBy: actor,
+		Provider: "jira", IssueKey: "BCKND-426", LinkType: postgres.IssueLinkTypeRequirement, ACID: &ac, VerificationStatus: "verified", CreatedBy: actor,
 	}, actor, actorType)
 	if err != nil || dup.Created || dup.Link.ID != created.Link.ID {
 		t.Fatalf("idempotent: %#v err=%v", dup, err)
 	}
 
-	listed, err := store.ListIssueLinks(ctx, tenantID, tc.ID.String())
+	listed, err := store.ListIssueLinks(ctx, tenantID, tc.ID.String(), "")
 	if err != nil || len(listed) != 1 {
 		t.Fatalf("list: %#v err=%v", listed, err)
 	}
@@ -74,7 +74,7 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 	if err := store.DeleteIssueLink(ctx, tenantID, tc.Code, created.Link.ID, actor, actorType); err != nil {
 		t.Fatal(err)
 	}
-	listed, err = store.ListIssueLinks(ctx, tenantID, tc.Code)
+	listed, err = store.ListIssueLinks(ctx, tenantID, tc.Code, "")
 	if err != nil || len(listed) != 0 {
 		t.Fatalf("list after unlink: %#v err=%v", listed, err)
 	}
@@ -84,33 +84,33 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 	}
 
 	relink, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
-		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac, VerificationStatus: "unverified", CreatedBy: actor,
+		Provider: "jira", IssueKey: "BCKND-426", LinkType: postgres.IssueLinkTypeRequirement, ACID: &ac, VerificationStatus: "unverified", CreatedBy: actor,
 	}, actor, actorType)
 	if err != nil || !relink.Created || relink.Link.ID == created.Link.ID {
 		t.Fatalf("relink: %#v err=%v", relink, err)
 	}
 
 	_, err = store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
-		Provider: "github", IssueKey: "acme-co/core#42", VerificationStatus: "unverified", CreatedBy: actor,
+		Provider: "github", IssueKey: "acme-co/core#42", LinkType: postgres.IssueLinkTypeRequirement, VerificationStatus: "unverified", CreatedBy: actor,
 	}, actor, actorType)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	providers, err := store.DistinctProvidersForIssue(ctx, tenantID, "BCKND-426", &ac, false, nil)
+	providers, err := store.DistinctProvidersForIssue(ctx, tenantID, "BCKND-426", postgres.IssueLinkTypeRequirement, &ac, false, nil)
 	if err != nil || len(providers) != 1 || providers[0] != "jira" {
 		t.Fatalf("providers: %v err=%v", providers, err)
 	}
 
 	empty, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
-		IssueKey: "NONE-1", Provider: "custom",
+		IssueKey: "NONE-1", Provider: "custom", LinkType: postgres.IssueLinkTypeRequirement,
 	})
 	if err != nil || len(empty.Cases) != 0 {
 		t.Fatalf("empty coverage: %#v err=%v", empty, err)
 	}
 
 	cov, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
-		IssueKey: "BCKND-426", Provider: "jira", ACID: &ac, LastN: 2,
+		IssueKey: "BCKND-426", Provider: "jira", LinkType: postgres.IssueLinkTypeRequirement, ACID: &ac, LastN: 2,
 	})
 	if err != nil || len(cov.Cases) != 1 || cov.Cases[0].LatestStatus != "not-run" {
 		t.Fatalf("coverage not-run: %#v err=%v", cov, err)
@@ -118,19 +118,19 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 
 	ac3 := "AC3"
 	if _, err := store.CreateIssueLink(ctx, tenantID, tc.Code, postgres.CreateIssueLinkInput{
-		Provider: "jira", IssueKey: "BCKND-426", ACID: &ac3, VerificationStatus: "unverified", CreatedBy: actor,
+		Provider: "jira", IssueKey: "BCKND-426", LinkType: postgres.IssueLinkTypeRequirement, ACID: &ac3, VerificationStatus: "unverified", CreatedBy: actor,
 	}, actor, actorType); err != nil {
 		t.Fatal(err)
 	}
 	multi, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
-		IssueKey: "BCKND-426", Provider: "jira",
+		IssueKey: "BCKND-426", Provider: "jira", LinkType: postgres.IssueLinkTypeRequirement,
 	})
 	if err != nil || len(multi.Cases) != 1 || multi.Summary.TotalCases != 1 || multi.Cases[0].ACID != nil {
 		t.Fatalf("multi-ac coverage: %#v err=%v", multi, err)
 	}
 
 	restricted, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
-		IssueKey: "BCKND-426", Provider: "jira", Restrict: true, AllowedIDs: []uuid.UUID{uuid.New()},
+		IssueKey: "BCKND-426", Provider: "jira", LinkType: postgres.IssueLinkTypeRequirement, Restrict: true, AllowedIDs: []uuid.UUID{uuid.New()},
 	})
 	if err != nil || len(restricted.Cases) != 0 {
 		t.Fatalf("restricted coverage: %#v err=%v", restricted, err)
@@ -149,7 +149,7 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	errCov, err := store.GetIssueCoverage(ctx, tenantID, postgres.IssueCoverageParams{
-		IssueKey: "BCKND-426", Provider: "jira", Branch: branch,
+		IssueKey: "BCKND-426", Provider: "jira", LinkType: postgres.IssueLinkTypeRequirement, Branch: branch,
 	})
 	if err != nil || len(errCov.Cases) != 1 || errCov.Cases[0].LatestStatus != "error" || errCov.Summary.Error != 1 || errCov.Summary.NotRun != 0 {
 		t.Fatalf("coverage error: %#v err=%v", errCov, err)
@@ -158,7 +158,7 @@ func TestIssueLinkStoreLifecycleAndCoverage(t *testing.T) {
 	if err := store.DeleteIssueLink(ctx, tenantID, tc.Code, uuid.New(), actor, actorType); err == nil {
 		t.Fatal("expected not found for missing link")
 	}
-	if _, err := store.ListIssueLinks(ctx, tenantID, "TC-TMS-999"); err == nil {
+	if _, err := store.ListIssueLinks(ctx, tenantID, "TC-TMS-999", ""); err == nil {
 		t.Fatal("expected not found for missing case")
 	}
 }

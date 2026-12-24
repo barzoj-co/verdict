@@ -89,7 +89,7 @@ func TestSearchFullTextFacets(t *testing.T) {
 	})
 
 	linkRec := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+issueCase.Code+"/issue-links", rwTok.Secret, map[string]any{
-		"provider": "jira", "issue_key": "ANDR-17",
+		"provider": "jira", "issue_key": "ANDR-17", "link_type": "requirement",
 	})
 	if linkRec.Code != http.StatusCreated && linkRec.Code != http.StatusOK {
 		t.Fatalf("link ANDR-17: %d %s", linkRec.Code, linkRec.Body.String())
@@ -302,7 +302,7 @@ func TestSearchFullTextFacets(t *testing.T) {
 		}
 
 		link := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+created.Code+"/issue-links", rwTok.Secret, map[string]any{
-			"provider": "jira", "issue_key": "ZEBRA-9",
+			"provider": "jira", "issue_key": "ZEBRA-9", "link_type": "requirement",
 		})
 		if link.Code != http.StatusCreated && link.Code != http.StatusOK {
 			t.Fatalf("link: %d %s", link.Code, link.Body.String())
@@ -363,7 +363,7 @@ func TestSearchFuzzyTypoTolerance(t *testing.T) {
 		"title": "linked android coverage", "status": "active",
 	})
 	linkRec := mustJSON(t, mux, http.MethodPost, "/v1/test-cases/"+linkedCase.Code+"/issue-links", rwTok.Secret, map[string]any{
-		"provider": "jira", "issue_key": "ANDR-17",
+		"provider": "jira", "issue_key": "ANDR-17", "link_type": "requirement",
 	})
 	if linkRec.Code != http.StatusCreated && linkRec.Code != http.StatusOK {
 		t.Fatalf("link ANDR-17: %d %s", linkRec.Code, linkRec.Body.String())

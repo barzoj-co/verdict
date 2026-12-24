@@ -94,34 +94,40 @@ Suite/case path parameters accept UUID or human code (`suiteRef` / `caseRef`).
 
 ### Link model (`REQ-ISS-001`)
 
-Public `IssueLink` fields: `id`, `test_case_id`, `test_case_code`, `provider`, `issue_key`, optional `ac_id`, optional `url`, `verification_status` (`verified` | `unverified` | `not_found`), `created_at`, `created_by`.
+Public `IssueLink` fields: `id`, `test_case_id`, `test_case_code`, `provider`, `issue_key`, `link_type` (`requirement` | `bug`), optional `ac_id`, optional `url`, `verification_status` (`verified` | `unverified` | `not_found`), `created_at`, `created_by`.
 
+- `link_type` is Verdict's internal role only: `requirement` for coverage of an external requirement item; `bug` for a defect backlink on a (historically) failing case. External tracker ticket types (bug vs story vs task, etc.) are never inspected or coupled — providers stay opaque slugs.
 - Provider slug regex: `^[a-z][a-z0-9-]{1,31}$` (invalid → `400`). Unknown well-formed slugs are accepted as generic (no adapter).
 - Key validation is adapter-aware via `internal/issueprovider`:
   - `jira`: `^[A-Z][A-Z0-9]+-[0-9]+$`
   - `github`: `^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`
   - Generic / other providers: non-empty trimmed key up to 256 chars
 - Optional `url` must be absolute `http://` or `https://`. Empty `ac_id` is stored as `NULL`.
+- Create requires `link_type` (breaking pre-release contract). A case may hold both a `requirement` and a `bug` link to the same `(provider, issue_key[, ac_id])`.
 
-Persistence keeps DB columns `external_key` / `external_url` (mapped to API `issue_key` / `url`). Migration `009_issue_links_extensions.sql` adds `ac_id` and `verification_status`, replaces the closed provider CHECK with the slug regex, and unique-indexes active rows on `(tenant_id, test_case_id, provider, external_key, COALESCE(ac_id, ''))`.
+Persistence keeps DB columns `external_key` / `external_url` (mapped to API `issue_key` / `url`). Migration `009_issue_links_extensions.sql` adds `ac_id` and `verification_status`, replaces the closed provider CHECK with the slug regex. Migration `017_issue_links_link_type.sql` adds `link_type` (backfill existing rows to `requirement`), unique-indexes active rows on `(tenant_id, test_case_id, provider, external_key, link_type, COALESCE(ac_id, ''))`, and indexes coverage on `(tenant_id, link_type, provider, external_key)`.
 
 ### M:N soft-unlink (`REQ-ISS-002`)
 
-- `GET /v1/test-cases/{caseRef}/issue-links` — active links (`agent:ro`/`agent:rw`/`admin`; `ci:ingest` → `403`)
-- `POST /v1/test-cases/{caseRef}/issue-links` — attach (`agent:rw`/`admin`). Idempotent among active rows on `(provider, issue_key, COALESCE(ac_id, ''))` → `200` with existing link. Soft-unlinked history is retained; re-linking inserts a fresh active row (`201`) and appends `audit_log` (`issue_link.create`).
-- `DELETE /v1/test-cases/{caseRef}/issue-links/{linkId}` — soft-unlink sets `deleted_at`/`deleted_by` and writes `audit_log` (`issue_link.delete`) in the same tenant transaction (`204`). Link must belong to `{caseRef}` else `404`. Soft-deleted projects/cases hide children (`404`).
+- `GET /v1/test-cases/{caseRef}/issue-links` — active links; optional `link_type` filter (`agent:ro`/`agent:rw`/`admin`; `ci:ingest` → `403`)
+- `POST /v1/test-cases/{caseRef}/issue-links` — attach (`agent:rw`/`admin`). Idempotent among active rows on `(provider, issue_key, link_type, COALESCE(ac_id, ''))` → `200` with existing link. Soft-unlinked history is retained; re-linking inserts a fresh active row (`201`) and appends `audit_log` (`issue_link.create` with `link_type`).
+- `DELETE /v1/test-cases/{caseRef}/issue-links/{linkId}` — soft-unlink sets `deleted_at`/`deleted_by` and writes `audit_log` (`issue_link.delete` with `link_type`) in the same tenant transaction (`204`). Link must belong to `{caseRef}` else `404`. Soft-deleted projects/cases hide children (`404`). Historical bug links remain as soft-unlinked rows after external close / unlink.
 
 ### Coverage (`REQ-ISS-003`, `REQ-ISS-005` AC2)
 
-`GET /v1/issues/coverage` query params: required `issue_key`; optional `provider`, `ac_id`, `branch`, `last_n` (1..50). Readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Project-restricted tokens only see allowed projects. Soft-deleted projects, cases, and links are excluded.
+`GET /v1/issues/coverage` query params: required `issue_key`; optional `provider`, `link_type` (default `requirement`), `ac_id`, `branch`, `last_n` (1..50). Response includes `link_type`. Readable by `agent:ro`, `agent:rw`, `admin`, and `ci:ingest`. Project-restricted tokens only see allowed projects. Soft-deleted projects, cases, and links are excluded. **Bug links never count as requirement coverage**; pass `link_type=bug` for a defect-backlink summary. Bare-key `409` provider resolution uses the same `link_type` filter.
 
-Bare `issue_key` resolution within the caller's visible scope:
+Bare `issue_key` resolution within the caller's visible scope (for the requested `link_type`):
 
 - single matching provider → `200` with that provider
 - multiple providers → `409` with sorted `candidate_providers`
 - no active links → `200` with empty `cases` and zeroed summary counts
 
 Per linked case, `latest_status` is taken from current (`is_current`) `test_results` joined to non-deleted `test_runs` on the requested branch (default: `main` or `master`), or `"not-run"` when absent. A case linked to the same issue under multiple `ac_id` values appears once. Optional `last_n_statuses` are the most recent N current results newest-first, including the latest. Summary counts: `total_cases`, `passed`, `failed`, `blocked`, `skipped`, `retest`, `error`, `not_run`.
+
+Search (`GET /v1/search/test-cases`, MCP `search_test_cases`) matches active `issue_links.external_key` for **both** link roles by default (finding a case via its bug key is intentional); there is no `link_type` search facet yet.
+
+MCP: `link_issue` requires `link_type`; `get_issue_coverage` defaults to `requirement` and accepts optional `link_type`.
 
 ### Provider adapters (`REQ-ISS-004`, `REQ-ISS-005`)
 
@@ -291,7 +297,7 @@ In `VERDICT_MODE=single`, startup trims `VERDICT_DEFAULT_TENANT_SLUG`, seeds the
 - `test_suites` — nestable tree; codes `TS-<KEY>-<n>`
 - `test_cases` — codes `TC-<KEY>-<n>`; nullable `suite_id` (migration `007`); `automation_key` reserved across soft delete (migration `008`); `steps` JSONB; weighted `search_tsv` generated column (migration `010`); `current_revision`; no `requirement_refs`
 - `test_case_revisions` — append-only JSON snapshots; migration `013` `BEFORE UPDATE OR DELETE` immutability trigger (in addition to grant-only protection)
-- `issue_links` — tracker-agnostic links (`provider`, `external_key`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migration `009`); trigram index on active `external_key` (migration `010`)
+- `issue_links` — tracker-agnostic links (`provider`, `external_key`, `link_type` `requirement|bug`, optional `ac_id`/`external_url`, `verification_status`; soft-unlink via `deleted_at`/`deleted_by`; migrations `009` / `017`); trigram index on active `external_key` (migration `010`)
 - `test_suites` — trigram indexes on `code`/`name` (migration `010`)
 - `test_runs` — unified runs (`source` manual|ci; `status` running|finished; nullable `suite_id`; `scope_kind` / `scope_filter`; `started_at` / `finished_at`; migration `011`). Migration `011` disables FORCE RLS for backfill, rewrites legacy `open`/`completed`/`cancelled` to `running`/`finished` and leftover `mixed` source to `ci`, then restores FORCE RLS
 - `test_run_expected_cases` — append-only frozen snapshot (`SELECT`/`INSERT` only for `verdict_app`)

@@ -54,7 +54,7 @@ func registerTools(server *mcp.Server, deps Deps) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_issue_coverage",
-		Description: "Get cross-project coverage for an external issue key",
+		Description: "Get cross-project coverage for an external issue key (defaults to requirement links; pass link_type=bug for defect backlinks)",
 	}, s.getIssueCoverage)
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -89,7 +89,7 @@ func registerTools(server *mcp.Server, deps Deps) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "link_issue",
-		Description: "Link an external issue to a test case",
+		Description: "Link an external issue to a test case as requirement (coverage) or bug (defect backlink)",
 	}, s.linkIssue)
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -230,6 +230,7 @@ func (s *toolServer) getTestCase(ctx context.Context, _ *mcp.CallToolRequest, in
 type getIssueCoverageIn struct {
 	IssueKey string  `json:"issue_key" jsonschema:"External issue key"`
 	Provider *string `json:"provider,omitempty"`
+	LinkType *string `json:"link_type,omitempty" jsonschema:"requirement (default) or bug"`
 	ACID     *string `json:"ac_id,omitempty"`
 	Branch   *string `json:"branch,omitempty"`
 	LastN    *int    `json:"last_n,omitempty"`
@@ -243,7 +244,7 @@ func (s *toolServer) getIssueCoverage(ctx context.Context, _ *mcp.CallToolReques
 	if s.deps.IssueLinks == nil {
 		return toolError("Forbidden"), nil, nil
 	}
-	out, err := s.deps.IssueLinks.GetIssueCoverage(ctx, p, in.IssueKey, in.Provider, in.ACID, in.Branch, in.LastN)
+	out, err := s.deps.IssueLinks.GetIssueCoverage(ctx, p, in.IssueKey, in.Provider, in.LinkType, in.ACID, in.Branch, in.LastN)
 	if res, _, mapErr := mapServiceError(err); mapErr != nil || res != nil {
 		return res, nil, mapErr
 	}
@@ -476,6 +477,7 @@ type linkIssueIn struct {
 	CaseRef  string  `json:"case_ref" jsonschema:"Test case UUID or code"`
 	Provider string  `json:"provider" jsonschema:"Tracker provider slug"`
 	IssueKey string  `json:"issue_key" jsonschema:"External issue key"`
+	LinkType string  `json:"link_type" jsonschema:"requirement or bug"`
 	ACID     *string `json:"ac_id,omitempty"`
 	URL      *string `json:"url,omitempty"`
 }
@@ -491,6 +493,7 @@ func (s *toolServer) linkIssue(ctx context.Context, _ *mcp.CallToolRequest, in l
 	out, err := s.deps.IssueLinks.CreateIssueLink(ctx, p, in.CaseRef, service.CreateIssueLinkInput{
 		Provider: in.Provider,
 		IssueKey: in.IssueKey,
+		LinkType: in.LinkType,
 		ACID:     in.ACID,
 		URL:      in.URL,
 	})
