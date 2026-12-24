@@ -100,6 +100,34 @@ func TestIngestReportMatchedUnmappedIdempotent(t *testing.T) {
 	if run2.Summary.UnmappedCount != 1 || run2.Summary.Passed != 1 {
 		t.Fatalf("summary: %+v", run2.Summary)
 	}
+
+	emptyFinish, err := store.IngestReport(ctx, tenantID, postgres.IngestReportInput{
+		RunID: run.ID, Format: "junit", Payload: []byte(`empty`), Reporter: "ci", Actor: "ci", ActorType: "ci",
+		Entries: nil, Finish: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if emptyFinish.Finished {
+		t.Fatal("finish must not close a run when no entries were stored or retained")
+	}
+	still, err := store.GetTestRun(ctx, tenantID, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if still.Status != "running" {
+		t.Fatalf("run closed without stored entries: %s", still.Status)
+	}
+
+	idemFinish := in
+	idemFinish.Finish = true
+	finished, err := store.IngestReport(ctx, tenantID, idemFinish)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !finished.Finished || finished.UnchangedCount != 2 {
+		t.Fatalf("idempotent finish: %+v", finished)
+	}
 }
 
 func TestIngestFinishRequiresStoredEntries(t *testing.T) {

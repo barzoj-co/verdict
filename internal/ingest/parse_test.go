@@ -233,6 +233,32 @@ func TestCollapseDuplicatesWorstWins(t *testing.T) {
 	}
 }
 
+func TestParseJUnitDeclaredCharsetAfterJSONDecode(t *testing.T) {
+	payload := []byte(`<?xml version="1.0" encoding="ISO-8859-1"?>
+<testsuite name="root"><testcase classname="pkg.Class" name="ok" time="0.01"/></testsuite>`)
+	res, err := ingest.ParseJUnit(payload, ingest.KeyRuleClassnameName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].AutomationKey != "pkg.Class.ok" {
+		t.Fatalf("declared charset: %+v", res.Entries)
+	}
+
+	robot := []byte(`<?xml version="1.0" encoding="windows-1252"?>
+<robot>
+  <suite name="Root">
+    <test name="Login"><status status="PASS"/></test>
+  </suite>
+</robot>`)
+	rres, err := ingest.ParseRobot(robot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rres.Entries) != 1 || rres.Entries[0].AutomationKey != "Root.Login" {
+		t.Fatalf("robot charset: %+v", rres.Entries)
+	}
+}
+
 func TestRejectXXEAndOversize(t *testing.T) {
 	xxe := []byte(`<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><testsuite></testsuite>`)
 	if err := ingest.RejectUnsafeXML(xxe); err == nil {

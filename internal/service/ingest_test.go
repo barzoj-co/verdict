@@ -87,6 +87,19 @@ func TestIngestProjectReportNonFatalAndScopes(t *testing.T) {
 	if out == nil {
 		t.Fatal("expected ingest outcome for robot with valid key_rule")
 	}
+
+	_, err = svc.IngestProjectReport(ctx, ci, "MISSING", service.IngestReportInput{
+		Format: "csv", XML: xml, NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid format must precede unknown project: %v", err)
+	}
+	_, err = svc.IngestRunReport(ctx, ci, uuid.New(), service.IngestReportInput{
+		Format: "junit", XML: xml, KeyRule: "title", NonFatal: true,
+	})
+	if !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("invalid key_rule must precede unknown run: %v", err)
+	}
 }
 
 func TestIngestProjectReportAtomicPersistenceFailure(t *testing.T) {

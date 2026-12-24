@@ -190,7 +190,7 @@ Backup/restore (REQ-OPS-005): `deploy/backup.sh` dumps with ownership/ACL preser
 - `POST /v1/runs/{runId}/ingests` — append a report to an existing run. Query `non_fatal` defaults to **false**.
 - `GET /v1/runs/{runId}/unmapped-results` — cursor-paginated unmapped entries (`include_superseded` optional)
 
-Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), optional `key_rule` (`classname_name` default | `name`; applied for JUnit, ignored for Robot, but any other value is always **400**), optional `finish`.
+Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), optional `key_rule` (`classname_name` default | `name`; applied for JUnit, ignored for Robot, but any other value is always **400**), optional `finish`. Invalid `format` or `key_rule` is validated before project/run lookup, so an unknown target still returns **400**.
 
 ### Mapping
 
@@ -203,7 +203,7 @@ Request body: JSON with `format` (`junit`|`robot`), `xml` (raw report string), o
 - Duplicate `automation_key` values within one report collapse to one row: worst status wins (`error` > `failed` > `blocked` > `skipped` > `passed`) with `duplicate=true` and `occurrence_count=N` on both `test_results` and `unmapped_results` (`REQ-ING-004`).
 - Re-ingesting an identical payload into the same run is idempotent on `(run, case)` and `(run, unmapped automation_key)`: unchanged current rows are skipped so current matched/unmapped counts stay stable (`REQ-ING-005`). Each attempt still appends a `ci_ingests` row and `ci_ingest.create` audit.
 - `finish=true` marks the run finished (`finished_at`, `status=finished`, response `finished=true`) only when the ingest stored at least one matched or unmapped entry, or when an idempotent re-ingest finds valid entries already present as unchanged current rows. Reports whose entries were all skipped/invalid leave the run `running` and return `finished=false`.
-- With `non_fatal=true`, malformed XML, XXE/DTD rejection, partially invalid reports (valid entries still stored; skipped entries become `warnings`), and unknown project/run return **200** with structured `errors`/`warnings`. Unsupported `format` / `key_rule` are request validation errors and always return **400**, even when `non_fatal=true`. Auth failures remain **401**/**403**. Oversized payloads always return **413** and store nothing (`REQ-ING-006`, `REQ-ING-007`).
+- With `non_fatal=true`, malformed XML, XXE/DTD rejection, partially invalid reports (valid entries still stored; skipped entries become `warnings`), and unknown project/run return **200** with structured `errors`/`warnings`. Unsupported `format` / `key_rule` are request validation errors and always return **400**, even when `non_fatal=true` and even when the project or run is unknown. Auth failures remain **401**/**403**. Oversized payloads always return **413** and store nothing (`REQ-ING-006`, `REQ-ING-007`).
 - Max XML string size defaults to **10 MiB**, overridable via `VERDICT_INGEST_MAX_BYTES` / `PublicAPI.IngestMaxBytes` (tests may set a small limit). Payloads containing `<!DOCTYPE` or `<!ENTITY` are rejected without entity expansion.
 
 ### Storage
