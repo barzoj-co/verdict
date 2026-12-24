@@ -183,7 +183,7 @@ func (s *toolServer) searchTestCases(ctx context.Context, _ *mcp.CallToolRequest
 type listTagsIn struct {
 	ProjectKey string `json:"project_key" jsonschema:"Project key"`
 	Q          string `json:"q,omitempty" jsonschema:"Optional case-insensitive prefix filter"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum items (default 50, max 200)"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum items (default 50, max 200; values above 200 clamped to 200)"`
 }
 
 func (s *toolServer) listTags(ctx context.Context, _ *mcp.CallToolRequest, in listTagsIn) (*mcp.CallToolResult, any, error) {

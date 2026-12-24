@@ -219,6 +219,9 @@ func TestTagsCatalogHardening(t *testing.T) {
 		if tooMany.Code != http.StatusBadRequest {
 			t.Fatalf("count: %d %s", tooMany.Code, tooMany.Body.String())
 		}
+		if !strings.Contains(tooMany.Body.String(), "per test case") {
+			t.Fatalf("write count wording: %s", tooMany.Body.String())
+		}
 		badFilter := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases?tags=bad%20tag", roTok.Secret, nil)
 		if badFilter.Code != http.StatusBadRequest {
 			t.Fatalf("list filter invalid: %d %s", badFilter.Code, badFilter.Body.String())
@@ -226,6 +229,35 @@ func TestTagsCatalogHardening(t *testing.T) {
 		badSearch := mustJSON(t, mux, http.MethodGet, "/v1/search/test-cases?tags=bad!", roTok.Secret, nil)
 		if badSearch.Code != http.StatusBadRequest {
 			t.Fatalf("search filter invalid: %d %s", badSearch.Code, badSearch.Body.String())
+		}
+		filterMany := make([]string, 33)
+		for i := range filterMany {
+			filterMany[i] = fmt.Sprintf("f%d", i)
+		}
+		q := url.Values{"tags": filterMany}
+		badFilterCount := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases?"+q.Encode(), roTok.Secret, nil)
+		if badFilterCount.Code != http.StatusBadRequest {
+			t.Fatalf("list filter count: %d %s", badFilterCount.Code, badFilterCount.Body.String())
+		}
+		if !strings.Contains(badFilterCount.Body.String(), "per filter") {
+			t.Fatalf("filter count wording: %s", badFilterCount.Body.String())
+		}
+		patchBad := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "patch invalid tag target", "tags": []string{"ok"},
+		})
+		if patchBad.Code != http.StatusCreated {
+			t.Fatalf("seed patch target: %d %s", patchBad.Code, patchBad.Body.String())
+		}
+		var patchTarget struct {
+			Code    string `json:"code"`
+			Version int    `json:"version"`
+		}
+		mustDecode(t, patchBad.Body, &patchTarget)
+		badPatch := mustJSON(t, mux, http.MethodPatch, "/v1/test-cases/"+patchTarget.Code, rwTok.Secret, map[string]any{
+			"version": patchTarget.Version, "tags": []string{"bad tag"},
+		})
+		if badPatch.Code != http.StatusBadRequest {
+			t.Fatalf("PATCH invalid tag: %d %s", badPatch.Code, badPatch.Body.String())
 		}
 	})
 
@@ -337,6 +369,113 @@ func TestTagsCatalogHardening(t *testing.T) {
 		if !found {
 			t.Fatalf("expected alpha in %#v", body.Items)
 		}
+
+		// Sort: count DESC, then name ASC. Seed equal-count tags for the tie-break.
+		tieA := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "tie sort a", "tags": []string{"zz-tie-a"},
+		})
+		tieB := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "tie sort b", "tags": []string{"zz-tie-b"},
+		})
+		if tieA.Code != http.StatusCreated || tieB.Code != http.StatusCreated {
+			t.Fatalf("seed tie tags: %d %d", tieA.Code, tieB.Code)
+		}
+		sorted := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/tags?limit=200", roTok.Secret, nil)
+		if sorted.Code != http.StatusOK {
+			t.Fatalf("sorted tags: %d %s", sorted.Code, sorted.Body.String())
+		}
+		mustDecode(t, sorted.Body, &body)
+		if len(body.Items) < 2 {
+			t.Fatalf("expected tag catalog items, got %#v", body.Items)
+		}
+		for i := 1; i < len(body.Items); i++ {
+			prev, cur := body.Items[i-1], body.Items[i]
+			if prev.Count < cur.Count {
+				t.Fatalf("count DESC violated at %d: %#v then %#v", i, prev, cur)
+			}
+			if prev.Count == cur.Count && prev.Name > cur.Name {
+				t.Fatalf("name ASC tie-break violated at %d: %#v then %#v", i, prev, cur)
+			}
+		}
+		var alphaIdx, betaIdx = -1, -1
+		for i, it := range body.Items {
+			if it.Name == "alpha" {
+				alphaIdx = i
+			}
+			if it.Name == "beta" {
+				betaIdx = i
+			}
+		}
+		if alphaIdx < 0 || betaIdx < 0 || alphaIdx >= betaIdx {
+			t.Fatalf("expected alpha (higher count) before beta: alpha=%d beta=%d items=%#v", alphaIdx, betaIdx, body.Items)
+		}
+
+		// q LIKE metacharacters are literal (ESCAPE '\'), not wildcards.
+		likeSeed := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "like literals", "tags": []string{"abcd", "ab_x"},
+		})
+		if likeSeed.Code != http.StatusCreated {
+			t.Fatalf("seed like tags: %d %s", likeSeed.Code, likeSeed.Body.String())
+		}
+		pct := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/tags?q="+url.QueryEscape("sm%")+"&limit=20", roTok.Secret, nil)
+		if pct.Code != http.StatusOK {
+			t.Fatalf("q=sm%%: %d %s", pct.Code, pct.Body.String())
+		}
+		if strings.Contains(pct.Body.String(), `"smoke"`) {
+			t.Fatalf("q=sm%% must not wildcard-match smoke: %s", pct.Body.String())
+		}
+		us := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/tags?q="+url.QueryEscape("ab_")+"&limit=20", roTok.Secret, nil)
+		if us.Code != http.StatusOK {
+			t.Fatalf("q=ab_: %d %s", us.Code, us.Body.String())
+		}
+		usBody := us.Body.String()
+		if !strings.Contains(usBody, `"ab_x"`) {
+			t.Fatalf("q=ab_ should match ab_x: %s", usBody)
+		}
+		if strings.Contains(usBody, `"abcd"`) {
+			t.Fatalf("q=ab_ must not wildcard-match abcd: %s", usBody)
+		}
+		bs := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/tags?q="+url.QueryEscape(`smoke\`)+"&limit=20", roTok.Secret, nil)
+		if bs.Code != http.StatusOK {
+			t.Fatalf(`q=smoke\: %d %s`, bs.Code, bs.Body.String())
+		}
+		if strings.Contains(bs.Body.String(), `"smoke"`) {
+			t.Fatalf(`q=smoke\ must not match smoke: %s`, bs.Body.String())
+		}
+
+		// Over-max limit clamps to 200 (not silently 50). Seed >50 distinct tags.
+		const wantDistinct = 55
+		for batch := 0; batch < 2; batch++ {
+			tags := make([]string, 0, 28)
+			for i := 0; i < 28 && batch*28+i < wantDistinct; i++ {
+				tags = append(tags, fmt.Sprintf("lim%03d", batch*28+i))
+			}
+			seed := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+				"title": fmt.Sprintf("limit clamp batch %d", batch), "tags": tags,
+			})
+			if seed.Code != http.StatusCreated {
+				t.Fatalf("seed limit tags batch %d: %d %s", batch, seed.Code, seed.Body.String())
+			}
+		}
+		over := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/tags?limit=201", roTok.Secret, nil)
+		if over.Code != http.StatusOK {
+			t.Fatalf("limit=201: %d %s", over.Code, over.Body.String())
+		}
+		overBytes := over.Body.Bytes()
+		mustDecode(t, over.Body, &body)
+		if len(body.Items) <= 50 {
+			t.Fatalf("limit=201 must not clamp to 50; got %d items", len(body.Items))
+		}
+		if len(body.Items) > 200 {
+			t.Fatalf("limit=201 must clamp to at most 200; got %d", len(body.Items))
+		}
+		session := mcpConnect(t, srv.URL, roTok.Secret)
+		defer session.Close()
+		mcpOver := mcpCallOK(t, session, "list_tags", map[string]any{
+			"project_key": "TMS", "limit": 201,
+		})
+		assertJSONEqual(t, "list_tags limit=201", overBytes, mcpOver)
+
 		ciDeny := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/tags", ciTok.Secret, nil)
 		if ciDeny.Code != http.StatusForbidden {
 			t.Fatalf("ci:ingest tags: %d", ciDeny.Code)

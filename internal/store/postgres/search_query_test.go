@@ -5,6 +5,32 @@ import (
 	"testing"
 )
 
+func TestClampLimit(t *testing.T) {
+	t.Parallel()
+	const def, max = 50, 200
+	cases := []struct {
+		in, want int
+	}{
+		{0, def},
+		{-1, def},
+		{50, 50},
+		{200, 200},
+		{201, max},
+		{1000, max},
+	}
+	for _, tc := range cases {
+		if got := clampLimit(tc.in, def, max); got != tc.want {
+			t.Fatalf("clampLimit(%d): got %d want %d", tc.in, got, tc.want)
+		}
+	}
+	if got := clampSearchLimit(201); got != searchMaxLimit {
+		t.Fatalf("clampSearchLimit(201): got %d want %d", got, searchMaxLimit)
+	}
+	if got := clampSearchLimit(0); got != searchDefaultLimit {
+		t.Fatalf("clampSearchLimit(0): got %d want %d", got, searchDefaultLimit)
+	}
+}
+
 func TestBuildCaseSearchMatchSQL_IndexedILIKEOnly(t *testing.T) {
 	t.Parallel()
 	idx := caseSearchQIndexes{Q: 1, Prefix: 2, Substr: 3}

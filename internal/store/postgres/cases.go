@@ -205,9 +205,7 @@ func (s *Store) ListTestCases(ctx context.Context, tenantID, projectID uuid.UUID
 // Sorted by count DESC, then name ASC. Optional prefix q matches with LIKE ESCAPE '\'
 // (caller should pass an already-lowercased prefix; tag names are stored lowercase).
 func (s *Store) ListProjectTags(ctx context.Context, tenantID, projectID uuid.UUID, p ListProjectTagsParams) ([]ProjectTag, error) {
-	if p.Limit <= 0 || p.Limit > 200 {
-		p.Limit = 50
-	}
+	p.Limit = clampLimit(p.Limit, searchDefaultLimit, searchMaxLimit)
 	prefix := ""
 	if p.Q != "" {
 		prefix = EscapeILIKE(p.Q) + "%"

@@ -184,7 +184,7 @@ func (s *RunService) CreateTestRun(ctx context.Context, p *auth.Principal, proje
 		storeIn.CaseIDs = append([]uuid.UUID(nil), in.CaseIDs...)
 	case hasFilter:
 		storeIn.ScopeKind = "filter"
-		tags, err := normalizeTags(in.FilterTags)
+		tags, err := normalizeFilterTags(in.FilterTags)
 		if err != nil {
 			return nil, err
 		}

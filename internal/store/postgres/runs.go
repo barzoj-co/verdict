@@ -288,9 +288,9 @@ func resolveRunScopeCases(ctx context.Context, tx pgx.Tx, in CreateTestRunInput)
 			WHERE tc.project_id = $1
 			  AND tc.status = 'active'
 			  AND tc.deleted_at IS NULL`
-		for _, tag := range in.FilterTags {
-			args = append(args, tag)
-			q += fmt.Sprintf(` AND $%d = ANY(tc.tags)`, len(args))
+		if len(in.FilterTags) > 0 {
+			args = append(args, in.FilterTags)
+			q += fmt.Sprintf(` AND tc.tags @> $%d::text[]`, len(args))
 		}
 		q += ` ORDER BY tc.code ASC`
 		rows, err := tx.Query(ctx, q, args...)

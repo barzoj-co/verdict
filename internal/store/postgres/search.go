@@ -96,14 +96,19 @@ type searchCursor struct {
 	ID        uuid.UUID `json:"i"`
 }
 
-func clampSearchLimit(limit int) int {
+// clampLimit returns defaultVal when limit <= 0, maxVal when limit > maxVal, else limit.
+func clampLimit(limit, defaultVal, maxVal int) int {
 	if limit <= 0 {
-		return searchDefaultLimit
+		return defaultVal
 	}
-	if limit > searchMaxLimit {
-		return searchMaxLimit
+	if limit > maxVal {
+		return maxVal
 	}
 	return limit
+}
+
+func clampSearchLimit(limit int) int {
+	return clampLimit(limit, searchDefaultLimit, searchMaxLimit)
 }
 
 // EscapeILIKE escapes \, %, and _ for use with ILIKE ... ESCAPE '\'.

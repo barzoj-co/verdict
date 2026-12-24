@@ -467,7 +467,7 @@ func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, p
 		}
 		params.SuiteID = &suite.ID
 	}
-	tags, err := normalizeTags(params.Tags)
+	tags, err := normalizeFilterTags(params.Tags)
 	if err != nil {
 		return nil, "", err
 	}

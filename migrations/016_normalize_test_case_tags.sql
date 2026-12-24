@@ -1,6 +1,8 @@
 -- Fold live test_cases.tags to lowercase and dedupe (first-seen order).
 -- Forward-only data fix for pre-release lowercase-on-write tag policy.
 -- Does NOT rewrite test_case_revisions (append-only / immutable history).
+-- Does NOT drop or truncate tags that still violate charset/length/count;
+-- residuals remain readable via the project tag catalog; writes/filters enforce rules.
 -- Pattern: DISABLE RLS → UPDATE → ENABLE + FORCE (migrator has no BYPASSRLS).
 
 ALTER TABLE test_cases DISABLE ROW LEVEL SECURITY;

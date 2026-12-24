@@ -693,7 +693,7 @@ op listProjectTags(
   q?: string,
 
   @query
-  @doc("Maximum items to return (default 50, max 200).")
+  @doc("Maximum items to return (default 50, max 200). Values above 200 are clamped to 200; omitted or non-positive values use 50 (same clamp as search; no request-validator 400).")
   @minValue(1)
   @maxValue(200)
   limit?: int32,
@@ -942,7 +942,7 @@ model SearchCursorPageParams {
   cursor?: string;
 
   @query
-  @doc("Maximum items to return (default 50, max 200).")
+  @doc("Maximum items to return (default 50, max 200). Values above 200 are clamped to 200; omitted or non-positive values use 50.")
   @minValue(1)
   @maxValue(200)
   limit?: int32;

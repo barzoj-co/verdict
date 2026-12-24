@@ -68,8 +68,19 @@ func TestNormalizeTags(t *testing.T) {
 			t.Fatalf("32 tags should pass: %v", err)
 		}
 		in = append(in, "overflow")
-		if _, err := normalizeTags(in); !errors.Is(err, ErrInvalid) {
-			t.Fatalf("33 tags: %v", err)
+		_, err := normalizeTags(in)
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("33 tags write: %v", err)
+		}
+		if !strings.Contains(err.Error(), "at most 32 tags per test case") {
+			t.Fatalf("write wording: %v", err)
+		}
+		_, err = normalizeFilterTags(in)
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("33 tags filter: %v", err)
+		}
+		if !strings.Contains(err.Error(), "at most 32 tags per filter") {
+			t.Fatalf("filter wording: %v", err)
 		}
 	})
 }

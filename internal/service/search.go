@@ -55,7 +55,7 @@ func (s *SearchService) SearchTestCases(ctx context.Context, p *auth.Principal, 
 		return nil, "", err
 	}
 
-	tags, err := normalizeTags(in.Tags)
+	tags, err := normalizeFilterTags(in.Tags)
 	if err != nil {
 		return nil, "", err
 	}
