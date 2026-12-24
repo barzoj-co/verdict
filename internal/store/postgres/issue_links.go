@@ -193,31 +193,13 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 		if in.ACID != nil {
 			acKey = *in.ACID
 		}
-		var existing IssueLink
-		err := tx.QueryRow(ctx, `
-			SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.link_type, il.ac_id,
-			       il.external_url, il.verification_status, il.created_at, il.created_by
-			FROM issue_links il
-			JOIN test_cases tc ON tc.tenant_id = il.tenant_id AND tc.id = il.test_case_id
-			WHERE il.test_case_id = $1
-			  AND il.provider = $2
-			  AND il.external_key = $3
-			  AND il.link_type = $4
-			  AND COALESCE(il.ac_id, '') = $5
-			  AND il.deleted_at IS NULL
-			LIMIT 1`,
-			tc.ID, in.Provider, in.IssueKey, in.LinkType, acKey,
-		).Scan(
-			&existing.ID, &existing.TestCaseID, &existing.TestCaseCode, &existing.Provider, &existing.IssueKey,
-			&existing.LinkType, &existing.ACID, &existing.URL, &existing.VerificationStatus, &existing.CreatedAt, &existing.CreatedBy,
-		)
+		existing, err := selectActiveIssueLink(ctx, tx, tenantID, tc.ID, in.Provider, in.IssueKey, in.LinkType, acKey)
 		if err == nil {
-			existing.TenantID = tenantID
 			result.Link = existing
 			result.Created = false
 			return nil
 		}
-		if err != nil && err != pgx.ErrNoRows {
+		if err != pgx.ErrNoRows {
 			return err
 		}
 
@@ -225,81 +207,69 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 		if status == "" {
 			status = "unverified"
 		}
-		out := IssueLink{
-			TenantID:           tenantID,
-			ID:                 uuid.New(),
-			TestCaseID:         tc.ID,
-			TestCaseCode:       tc.Code,
-			Provider:           in.Provider,
-			IssueKey:           in.IssueKey,
-			LinkType:           in.LinkType,
-			ACID:               in.ACID,
-			URL:                in.URL,
-			VerificationStatus: status,
-			CreatedBy:          in.CreatedBy,
-		}
-		if _, err := tx.Exec(ctx, `SAVEPOINT issue_link_insert`); err != nil {
-			return err
-		}
-		err = tx.QueryRow(ctx, `
-			INSERT INTO issue_links (
-				tenant_id, id, test_case_id, provider, external_key, link_type, ac_id, external_url,
-				verification_status, created_by
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			RETURNING created_at`,
-			tenantID, out.ID, tc.ID, in.Provider, in.IssueKey, in.LinkType, in.ACID, in.URL, status, in.CreatedBy,
-		).Scan(&out.CreatedAt)
-		if err != nil {
-			if isUniqueViolation(err) {
-				// Unique violation aborts the statement; roll back to the savepoint
-				// so the follow-up SELECT can read the concurrent winner.
-				if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT issue_link_insert`); rbErr != nil {
-					return rbErr
-				}
-				err = tx.QueryRow(ctx, `
-					SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.link_type, il.ac_id,
-					       il.external_url, il.verification_status, il.created_at, il.created_by
-					FROM issue_links il
-					JOIN test_cases tc ON tc.tenant_id = il.tenant_id AND tc.id = il.test_case_id
-					WHERE il.test_case_id = $1
-					  AND il.provider = $2
-					  AND il.external_key = $3
-					  AND il.link_type = $4
-					  AND COALESCE(il.ac_id, '') = $5
-					  AND il.deleted_at IS NULL
-					LIMIT 1`,
-					tc.ID, in.Provider, in.IssueKey, in.LinkType, acKey,
-				).Scan(
-					&existing.ID, &existing.TestCaseID, &existing.TestCaseCode, &existing.Provider, &existing.IssueKey,
-					&existing.LinkType, &existing.ACID, &existing.URL, &existing.VerificationStatus, &existing.CreatedAt, &existing.CreatedBy,
-				)
-				if err != nil {
+		const maxInsertAttempts = 5
+		for attempt := 0; attempt < maxInsertAttempts; attempt++ {
+			out := IssueLink{
+				TenantID:           tenantID,
+				ID:                 uuid.New(),
+				TestCaseID:         tc.ID,
+				TestCaseCode:       tc.Code,
+				Provider:           in.Provider,
+				IssueKey:           in.IssueKey,
+				LinkType:           in.LinkType,
+				ACID:               in.ACID,
+				URL:                in.URL,
+				VerificationStatus: status,
+				CreatedBy:          in.CreatedBy,
+			}
+			if _, err := tx.Exec(ctx, `SAVEPOINT issue_link_insert`); err != nil {
+				return err
+			}
+			err = tx.QueryRow(ctx, `
+				INSERT INTO issue_links (
+					tenant_id, id, test_case_id, provider, external_key, link_type, ac_id, external_url,
+					verification_status, created_by
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				RETURNING created_at`,
+				tenantID, out.ID, tc.ID, in.Provider, in.IssueKey, in.LinkType, in.ACID, in.URL, status, in.CreatedBy,
+			).Scan(&out.CreatedAt)
+			if err == nil {
+				if _, err := tx.Exec(ctx, `RELEASE SAVEPOINT issue_link_insert`); err != nil {
 					return err
 				}
-				existing.TenantID = tenantID
+				details := map[string]any{
+					"provider": in.Provider, "issue_key": in.IssueKey, "link_type": in.LinkType,
+					"test_case_id": tc.ID.String(), "verification_status": status,
+				}
+				if in.ACID != nil {
+					details["ac_id"] = *in.ACID
+				}
+				if err := insertAudit(ctx, tx, tenantID, actor, actorType, "issue_link.create", "issue_link", out.ID.String(), details); err != nil {
+					return err
+				}
+				result.Link = out
+				result.Created = true
+				return nil
+			}
+			if _, rbErr := tx.Exec(ctx, `ROLLBACK TO SAVEPOINT issue_link_insert`); rbErr != nil {
+				return rbErr
+			}
+			if !isUniqueViolation(err) {
+				return err
+			}
+			// Unique violation means another active row won. If that row was
+			// soft-unlinked before this SELECT, the slot is free again and we retry.
+			existing, selErr := selectActiveIssueLink(ctx, tx, tenantID, tc.ID, in.Provider, in.IssueKey, in.LinkType, acKey)
+			if selErr == nil {
 				result.Link = existing
 				result.Created = false
 				return nil
 			}
-			_, _ = tx.Exec(ctx, `ROLLBACK TO SAVEPOINT issue_link_insert`)
-			return err
+			if selErr != pgx.ErrNoRows {
+				return selErr
+			}
 		}
-		if _, err := tx.Exec(ctx, `RELEASE SAVEPOINT issue_link_insert`); err != nil {
-			return err
-		}
-		details := map[string]any{
-			"provider": in.Provider, "issue_key": in.IssueKey, "link_type": in.LinkType,
-			"test_case_id": tc.ID.String(), "verification_status": status,
-		}
-		if in.ACID != nil {
-			details["ac_id"] = *in.ACID
-		}
-		if err := insertAudit(ctx, tx, tenantID, actor, actorType, "issue_link.create", "issue_link", out.ID.String(), details); err != nil {
-			return err
-		}
-		result.Link = out
-		result.Created = true
-		return nil
+		return fmt.Errorf("issue link insert conflicted repeatedly")
 	})
 	if errorsIsNotFound(err) {
 		return nil, ErrNotFound
@@ -522,6 +492,32 @@ func scanIssueLinks(rows pgx.Rows, tenantID uuid.UUID, out *[]IssueLink) error {
 		*out = append(*out, l)
 	}
 	return rows.Err()
+}
+
+func selectActiveIssueLink(ctx context.Context, tx pgx.Tx, tenantID, caseID uuid.UUID, provider, issueKey, linkType, acKey string) (IssueLink, error) {
+	var existing IssueLink
+	err := tx.QueryRow(ctx, `
+		SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.link_type, il.ac_id,
+		       il.external_url, il.verification_status, il.created_at, il.created_by
+		FROM issue_links il
+		JOIN test_cases tc ON tc.tenant_id = il.tenant_id AND tc.id = il.test_case_id
+		WHERE il.test_case_id = $1
+		  AND il.provider = $2
+		  AND il.external_key = $3
+		  AND il.link_type = $4
+		  AND COALESCE(il.ac_id, '') = $5
+		  AND il.deleted_at IS NULL
+		LIMIT 1`,
+		caseID, provider, issueKey, linkType, acKey,
+	).Scan(
+		&existing.ID, &existing.TestCaseID, &existing.TestCaseCode, &existing.Provider, &existing.IssueKey,
+		&existing.LinkType, &existing.ACID, &existing.URL, &existing.VerificationStatus, &existing.CreatedAt, &existing.CreatedBy,
+	)
+	if err != nil {
+		return IssueLink{}, err
+	}
+	existing.TenantID = tenantID
+	return existing, nil
 }
 
 func errorsIsNotFound(err error) bool {
