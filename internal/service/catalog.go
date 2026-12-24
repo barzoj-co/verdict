@@ -46,6 +46,7 @@ type CatalogStore interface {
 
 	CreateTestCase(ctx context.Context, tenantID uuid.UUID, in postgres.CreateTestCaseInput, actor, actorType string) (*postgres.TestCase, error)
 	ListTestCases(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListTestCasesParams) ([]postgres.TestCase, string, error)
+	ListProjectTags(ctx context.Context, tenantID, projectID uuid.UUID, p postgres.ListProjectTagsParams) ([]postgres.ProjectTag, error)
 	GetTestCaseByRef(ctx context.Context, tenantID uuid.UUID, ref string, includeDeleted bool) (*postgres.TestCase, error)
 	ListTestCaseRevisions(ctx context.Context, tenantID uuid.UUID, caseRef string) ([]postgres.TestCaseRevision, error)
 	UpdateTestCase(ctx context.Context, tenantID uuid.UUID, caseID uuid.UUID, in postgres.UpdateTestCaseInput, actor, actorType string) (*postgres.TestCase, error)
@@ -96,6 +97,8 @@ func mapStoreErr(err error) error {
 		return ErrNotFound
 	case errors.Is(err, postgres.ErrConflict), errors.Is(err, postgres.ErrVersionConflict):
 		return ErrConflict
+	case errors.Is(err, postgres.ErrInvalidCursor):
+		return fmt.Errorf("%w: invalid or unknown pagination cursor", ErrInvalid)
 	case errors.Is(err, postgres.ErrInvalidRef):
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	default:
@@ -375,7 +378,7 @@ type CreateTestCaseInput struct {
 	SuiteRef       *string
 	Description    *string
 	Preconditions  *string
-	Steps          []postgres.TestStep
+	Steps          []TestStep
 	ExpectedResult *string
 	Priority       *string
 	Status         *string
@@ -428,17 +431,14 @@ func (s *CatalogService) CreateTestCase(ctx context.Context, p *auth.Principal, 
 	if in.ExpectedResult != nil {
 		expected = *in.ExpectedResult
 	}
-	var autoKey *string
-	if in.AutomationKey != nil {
-		k := *in.AutomationKey
-		if k != "" {
-			autoKey = &k
-		}
+	autoKey := normalizeAutomationKey(in.AutomationKey)
+	tags, err := normalizeTags(in.Tags)
+	if err != nil {
+		return nil, err
 	}
-	tags := normalizeTags(in.Tags)
 	steps := in.Steps
 	if steps == nil {
-		steps = []postgres.TestStep{}
+		steps = []TestStep{}
 	}
 	out, err := s.Store.CreateTestCase(ctx, p.TenantID, postgres.CreateTestCaseInput{
 		ProjectID: proj.ID, SuiteID: suiteID, Title: title, Description: desc, Preconditions: pre,
@@ -449,7 +449,7 @@ func (s *CatalogService) CreateTestCase(ctx context.Context, p *auth.Principal, 
 }
 
 // ListTestCases lists cases with filters.
-func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, projectKey string, params postgres.ListTestCasesParams, suiteRef *string) ([]postgres.TestCase, string, error) {
+func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, projectKey string, params ListTestCasesParams, suiteRef *string) ([]TestCase, string, error) {
 	if err := requireCatalogRead(p); err != nil {
 		return nil, "", err
 	}
@@ -467,7 +467,11 @@ func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, p
 		}
 		params.SuiteID = &suite.ID
 	}
-	params.Tag = strings.TrimSpace(params.Tag)
+	tags, err := normalizeFilterTags(params.Tags)
+	if err != nil {
+		return nil, "", err
+	}
+	params.Tags = tags
 	if params.Status != "" {
 		if _, ok := validStatuses[params.Status]; !ok {
 			return nil, "", fmt.Errorf("%w: invalid status", ErrInvalid)
@@ -475,6 +479,29 @@ func (s *CatalogService) ListTestCases(ctx context.Context, p *auth.Principal, p
 	}
 	items, next, err := s.Store.ListTestCases(ctx, p.TenantID, proj.ID, params)
 	return items, next, mapStoreErr(err)
+}
+
+// ListProjectTagsInput is the decoded project tag catalog request.
+type ListProjectTagsInput struct {
+	Q     string
+	Limit int
+}
+
+// ListProjectTags returns distinct tags with usage counts for a project.
+func (s *CatalogService) ListProjectTags(ctx context.Context, p *auth.Principal, projectKey string, in ListProjectTagsInput) ([]ProjectTag, error) {
+	if err := requireCatalogRead(p); err != nil {
+		return nil, err
+	}
+	proj, err := s.requireProject(ctx, p, projectKey, false)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(in.Q))
+	items, err := s.Store.ListProjectTags(ctx, p.TenantID, proj.ID, postgres.ListProjectTagsParams{
+		Q:     q,
+		Limit: in.Limit,
+	})
+	return items, mapStoreErr(err)
 }
 
 // GetTestCase returns a case by UUID or code.
@@ -525,7 +552,7 @@ type UpdateTestCaseInput struct {
 	SuiteRef       *string
 	Description    *string
 	Preconditions  *string
-	Steps          *[]postgres.TestStep
+	Steps          *[]TestStep
 	ExpectedResult *string
 	Priority       *string
 	Status         *string
@@ -596,18 +623,15 @@ func (s *CatalogService) UpdateTestCase(ctx context.Context, p *auth.Principal, 
 		storeIn.Status = &st
 	}
 	if in.Tags != nil {
-		tags := normalizeTags(*in.Tags)
+		tags, err := normalizeTags(*in.Tags)
+		if err != nil {
+			return nil, err
+		}
 		storeIn.Tags = &tags
 	}
 	if in.AutomationKey != nil {
-		if *in.AutomationKey == "" {
-			var nilStr *string
-			storeIn.AutomationKey = &nilStr
-		} else {
-			k := *in.AutomationKey
-			kp := &k
-			storeIn.AutomationKey = &kp
-		}
+		trimmed := normalizeAutomationKey(in.AutomationKey)
+		storeIn.AutomationKey = &trimmed
 	}
 	if in.SuiteRef != nil {
 		ref := strings.TrimSpace(*in.SuiteRef)
@@ -675,24 +699,16 @@ func (s *CatalogService) requireLiveProject(ctx context.Context, p *auth.Princip
 	return nil
 }
 
-func normalizeTags(in []string) []string {
-	seen := map[string]struct{}{}
-	var out []string
-	for _, t := range in {
-		t = strings.TrimSpace(t)
-		if t == "" {
-			continue
-		}
-		if _, ok := seen[t]; ok {
-			continue
-		}
-		seen[t] = struct{}{}
-		out = append(out, t)
+// normalizeAutomationKey trims whitespace; blank/whitespace-only becomes nil (NULL).
+func normalizeAutomationKey(in *string) *string {
+	if in == nil {
+		return nil
 	}
-	if out == nil {
-		return []string{}
+	k := strings.TrimSpace(*in)
+	if k == "" {
+		return nil
 	}
-	return out
+	return &k
 }
 
 func resolveExpectedVersion(body *int, ifMatch *string) (int, bool, error) {

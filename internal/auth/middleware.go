@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -37,15 +38,23 @@ type MiddlewareConfig struct {
 	Now         func() time.Time
 }
 
-// Middleware authenticates public (/v1/*) and operator (/admin/*) routes.
+// Middleware authenticates public (/v1/*), MCP (/mcp), and operator (/admin/*) routes.
 // Health probes stay unauthenticated. Public vrd_ tokens are rejected on
-// operator routes and the operator key is rejected on public routes.
+// operator routes and the operator key is rejected on public/MCP routes.
+// OperatorKey must not use the vrd_ prefix (see ValidateOperatorKey); a
+// vrd_-prefixed configured key authenticates neither surface.
 func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
-	opKey := []byte(cfg.OperatorKey)
+	// Trim before prefix check/storage so whitespace-padded " vrd_..." cannot
+	// slip past LooksLikeAPIToken and authenticate as an operator secret.
+	opKey := strings.TrimSpace(cfg.OperatorKey)
+	if LooksLikeAPIToken(opKey) {
+		opKey = ""
+	}
+	opKeyBytes := []byte(opKey)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +72,7 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 
 			switch {
 			case strings.HasPrefix(path, "/admin/"):
-				if LooksLikeAPIToken(raw) || len(opKey) == 0 || !constantTimeEqualString(raw, string(opKey)) {
+				if LooksLikeAPIToken(raw) || len(opKeyBytes) == 0 || !constantTimeEqualString(raw, opKey) {
 					writeUnauthorized(w)
 					return
 				}
@@ -71,8 +80,8 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 				return
 
-			case strings.HasPrefix(path, "/v1/"):
-				if !LooksLikeAPIToken(raw) || constantTimeEqualString(raw, string(opKey)) {
+			case strings.HasPrefix(path, "/v1/"), isMCPPath(path):
+				if !LooksLikeAPIToken(raw) || constantTimeEqualString(raw, opKey) {
 					writeUnauthorized(w)
 					return
 				}
@@ -85,15 +94,25 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 					writeUnavailable(w)
 					return
 				}
+				// Unknown, revoked, and expired tokens share this miss path: the SQL
+				// helper returns no row for revoked/expired, matching unknown hashes.
 				if rec == nil {
 					writeUnauthorized(w)
 					return
 				}
+				// Defense-in-depth for non-SQL TokenLookup implementations (unit tests).
 				if rec.RevokedAt != nil || (rec.ExpiresAt != nil && !rec.ExpiresAt.After(now())) {
 					writeUnauthorized(w)
 					return
 				}
-				_ = cfg.Tokens.TouchTokenLastUsed(r.Context(), rec.TenantID, rec.ID, now().UTC())
+				if err := cfg.Tokens.TouchTokenLastUsed(r.Context(), rec.TenantID, rec.ID, now().UTC()); err != nil {
+					// Never log bearer secrets — only non-sensitive token metadata.
+					slog.Warn("touch token last_used_at failed",
+						"err", err,
+						"token_id", rec.ID,
+						"tenant_id", rec.TenantID,
+					)
+				}
 				p := &Principal{
 					TenantID:   rec.TenantID,
 					TokenID:    rec.ID,
@@ -118,6 +137,10 @@ func isPublicHealth(path string) bool {
 
 func isOperatorHealth(path string) bool {
 	return path == "/admin/v1/healthz"
+}
+
+func isMCPPath(path string) bool {
+	return path == "/mcp" || strings.HasPrefix(path, "/mcp/")
 }
 
 func bearerToken(header string) (string, bool) {

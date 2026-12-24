@@ -1,28 +1,12 @@
-package server
+package apiencode
 
 import (
 	operatorapi "github.com/barzoj-co/verdict/gen/go/operatorapi"
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
+	"github.com/barzoj-co/verdict/internal/service"
 )
 
-func problem(title string, status int32) publicapi.VerdictCommonProblemDetails {
-	return publicapi.VerdictCommonProblemDetails{
-		Type:   "about:blank",
-		Title:  title,
-		Status: status,
-	}
-}
-
-func operatorProblem(title string, status int32) operatorapi.VerdictCommonProblemDetails {
-	return operatorapi.VerdictCommonProblemDetails{
-		Type:   "about:blank",
-		Title:  title,
-		Status: status,
-	}
-}
-
-func mapAPIToken(t postgres.APIToken) publicapi.VerdictCommonApiToken {
+func MapAPIToken(t service.APIToken) publicapi.VerdictCommonApiToken {
 	out := publicapi.VerdictCommonApiToken{
 		Id:         t.ID,
 		Name:       t.Name,
@@ -43,7 +27,7 @@ func mapAPIToken(t postgres.APIToken) publicapi.VerdictCommonApiToken {
 	return out
 }
 
-func mapOperatorAPIToken(t postgres.APIToken) operatorapi.VerdictCommonApiToken {
+func MapOperatorAPIToken(t service.APIToken) operatorapi.VerdictCommonApiToken {
 	out := operatorapi.VerdictCommonApiToken{
 		Id:         t.ID,
 		Name:       t.Name,
@@ -64,7 +48,7 @@ func mapOperatorAPIToken(t postgres.APIToken) operatorapi.VerdictCommonApiToken 
 	return out
 }
 
-func mapAuditEntry(e postgres.AuditEntry) publicapi.VerdictCommonAuditEntry {
+func MapAuditEntry(e service.AuditEntry) publicapi.VerdictCommonAuditEntry {
 	out := publicapi.VerdictCommonAuditEntry{
 		Id:         e.ID,
 		Actor:      e.Actor,
@@ -81,7 +65,7 @@ func mapAuditEntry(e postgres.AuditEntry) publicapi.VerdictCommonAuditEntry {
 	return out
 }
 
-func mapOperatorTenant(t postgres.Tenant) operatorapi.VerdictCommonTenant {
+func MapOperatorTenant(t service.Tenant) operatorapi.VerdictCommonTenant {
 	return operatorapi.VerdictCommonTenant{
 		Id:        t.ID,
 		Slug:      t.Slug,

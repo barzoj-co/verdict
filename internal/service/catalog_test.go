@@ -151,6 +151,9 @@ func (f *catalogFakeStore) CreateTestCase(_ context.Context, tenantID uuid.UUID,
 	if f.invalidRef {
 		return nil, postgres.ErrInvalidRef
 	}
+	if in.AutomationKey != nil && f.tc.AutomationKey != nil && *in.AutomationKey == *f.tc.AutomationKey {
+		return nil, postgres.ErrConflict
+	}
 	f.tc = postgres.TestCase{
 		TenantID: tenantID, ID: uuid.New(), ProjectID: in.ProjectID, ProjectKey: f.project.Key,
 		SuiteID: in.SuiteID, Code: "TC-" + f.project.Key + "-1", Title: in.Title, Description: in.Description,
@@ -167,6 +170,10 @@ func (f *catalogFakeStore) CreateTestCase(_ context.Context, tenantID uuid.UUID,
 	f.revs = []postgres.TestCaseRevision{{ID: uuid.New(), TestCaseID: f.tc.ID, Revision: 1, Snapshot: map[string]any{"title": f.tc.Title}, ChangedAt: time.Now().UTC(), ChangedBy: in.CreatedBy}}
 	return &f.tc, nil
 }
+func (f *catalogFakeStore) ListProjectTags(context.Context, uuid.UUID, uuid.UUID, postgres.ListProjectTagsParams) ([]postgres.ProjectTag, error) {
+	return []postgres.ProjectTag{}, nil
+}
+
 func (f *catalogFakeStore) ListTestCases(context.Context, uuid.UUID, uuid.UUID, postgres.ListTestCasesParams) ([]postgres.TestCase, string, error) {
 	return []postgres.TestCase{f.tc}, "next", nil
 }
@@ -379,7 +386,7 @@ func TestCatalogServiceFull(t *testing.T) {
 		t.Fatalf("create case: %#v err=%v", tc, err)
 	}
 
-	cases, next, err := svc.ListTestCases(ctx, ro, "TMS", postgres.ListTestCasesParams{Tag: "a"}, &suite.Code)
+	cases, next, err := svc.ListTestCases(ctx, ro, "TMS", postgres.ListTestCasesParams{Tags: []string{"a"}}, &suite.Code)
 	if err != nil || len(cases) == 0 || next == "" {
 		t.Fatalf("list cases: %#v next=%q err=%v", cases, next, err)
 	}
@@ -447,8 +454,8 @@ func TestCatalogServiceFull(t *testing.T) {
 		t.Fatalf("admin include_deleted suite: %v", err)
 	}
 
-	if tags := normalizeTags([]string{" a ", "", "b", "a"}); len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {
-		t.Fatalf("tags: %+v", tags)
+	if tags, err := normalizeTags([]string{" a ", "", "b", "a", "A"}); err != nil || len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {
+		t.Fatalf("tags: %+v err=%v", tags, err)
 	}
 	if et := ETagForVersion(3); et != `"3"` {
 		t.Fatalf("etag: %s", et)
@@ -466,6 +473,73 @@ func TestCatalogServiceFull(t *testing.T) {
 	bodyVer := 3
 	if _, _, err := resolveExpectedVersion(&bodyVer, strPtr(`"4"`)); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("disagree: %v", err)
+	}
+}
+
+func TestNormalizeAutomationKey(t *testing.T) {
+	t.Parallel()
+	if got := normalizeAutomationKey(nil); got != nil {
+		t.Fatalf("nil in: %#v", got)
+	}
+	empty := ""
+	if got := normalizeAutomationKey(&empty); got != nil {
+		t.Fatalf("empty: %#v", got)
+	}
+	ws := "  \t "
+	if got := normalizeAutomationKey(&ws); got != nil {
+		t.Fatalf("whitespace: %#v", got)
+	}
+	padded := "  key.v1  "
+	got := normalizeAutomationKey(&padded)
+	if got == nil || *got != "key.v1" {
+		t.Fatalf("trim: %#v", got)
+	}
+}
+
+func TestCatalogAutomationKeyTrim(t *testing.T) {
+	store := &catalogFakeStore{}
+	svc := &CatalogService{Store: store}
+	ctx := context.Background()
+	admin := &auth.Principal{TenantID: uuid.New(), Name: "admin", ActorType: auth.ActorHuman, Scopes: []auth.Scope{auth.ScopeAdmin}}
+	rw := &auth.Principal{TenantID: admin.TenantID, Name: "rw", ActorType: auth.ActorAgent, Scopes: []auth.Scope{auth.ScopeAgentRW}}
+	if _, err := svc.CreateProject(ctx, admin, "TMS", "TMS", nil); err != nil {
+		t.Fatal(err)
+	}
+	ws := "  \t  "
+	created, err := svc.CreateTestCase(ctx, rw, "TMS", CreateTestCaseInput{Title: "ws", AutomationKey: &ws})
+	if err != nil || created.AutomationKey != nil {
+		t.Fatalf("create whitespace → NULL: %#v err=%v", created, err)
+	}
+	ver := created.Version
+	padded := "  keep.me  "
+	upd, err := svc.UpdateTestCase(ctx, rw, created.Code, UpdateTestCaseInput{Version: &ver, AutomationKey: &padded})
+	if err != nil || upd.AutomationKey == nil || *upd.AutomationKey != "keep.me" {
+		t.Fatalf("update trim: %#v err=%v", upd, err)
+	}
+	ver2 := upd.Version
+	cleared, err := svc.UpdateTestCase(ctx, rw, created.Code, UpdateTestCaseInput{Version: &ver2, AutomationKey: &ws})
+	if err != nil || cleared.AutomationKey != nil {
+		t.Fatalf("update whitespace → NULL: %#v err=%v", cleared, err)
+	}
+}
+
+func TestCatalogAutomationKeyPaddedConflictsWithExisting(t *testing.T) {
+	t.Parallel()
+	store := &catalogFakeStore{}
+	svc := &CatalogService{Store: store}
+	ctx := context.Background()
+	admin := &auth.Principal{TenantID: uuid.New(), Name: "admin", ActorType: auth.ActorHuman, Scopes: []auth.Scope{auth.ScopeAdmin}}
+	rw := &auth.Principal{TenantID: admin.TenantID, Name: "rw", ActorType: auth.ActorAgent, Scopes: []auth.Scope{auth.ScopeAgentRW}}
+	if _, err := svc.CreateProject(ctx, admin, "TMS", "TMS", nil); err != nil {
+		t.Fatal(err)
+	}
+	key := "key"
+	if _, err := svc.CreateTestCase(ctx, rw, "TMS", CreateTestCaseInput{Title: "first", AutomationKey: &key}); err != nil {
+		t.Fatal(err)
+	}
+	padded := " key "
+	if _, err := svc.CreateTestCase(ctx, rw, "TMS", CreateTestCaseInput{Title: "second", AutomationKey: &padded}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("\" key \" after trim should conflict with \"key\": %v", err)
 	}
 }
 

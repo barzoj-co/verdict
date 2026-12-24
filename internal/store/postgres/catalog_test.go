@@ -189,7 +189,7 @@ func TestCatalogStoreProjectsSuitesCases(t *testing.T) {
 		t.Fatalf("get case by code: %#v err=%v", gotCase, err)
 	}
 	listedCases, _, err := store.ListTestCases(ctx, tenantID, proj.ID, postgres.ListTestCasesParams{
-		SuiteID: &child.ID, Tag: "t1", Limit: 10,
+		SuiteID: &child.ID, Tags: []string{"t1"}, Limit: 10,
 	})
 	if err != nil || len(listedCases) == 0 {
 		t.Fatalf("list cases: %#v err=%v", listedCases, err)

@@ -81,6 +81,15 @@ jobs:
           cache-dependency-path: api/package-lock.json
       - name: Generate
         run: make generate
+      - name: gofmt
+        run: |
+          # gen/ is gitignored; only fail on tracked Go sources.
+          unformatted="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "$unformatted" ]; then
+            echo "gofmt -l found unformatted Go files:" >&2
+            printf '%s\n' "$unformatted" >&2
+            exit 1
+          fi
       - name: go vet
         run: go vet ./...
       - name: go test -race + coverage
@@ -97,6 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      pull-requests: write
     services:
       postgres:
         image: postgres:16-alpine
@@ -132,8 +142,107 @@ jobs:
           cache-dependency-path: api/package-lock.json
       - name: Generate
         run: make generate
-      - name: E2E tests
-        run: make test-e2e
+      - name: E2E tests (JSON + JUnit)
+        id: e2e
+        run: |
+          set +e
+          # Capture JSON events and compiler/setup diagnostics separately.
+          go test -json -race -count=1 -tags=e2e ./test/e2e/... > e2e-gotest.jsonl 2> e2e-gotest.stderr
+          ec=$?
+          cat e2e-gotest.stderr >&2 || true
+          # Keep converter under set +e so a convert failure does not mask go test's exit.
+          go run ./cmd/junitconv -in e2e-gotest.jsonl -out e2e-junit.xml -print-output \
+            -test-exit "$ec" -stderr e2e-gotest.stderr
+          conv_ec=$?
+          if [ "$ec" -ne 0 ]; then exit "$ec"; fi
+          exit "$conv_ec"
+      - name: Ingest E2E JUnit into Verdict (non-fatal)
+        # Secrets stay step-scoped. Do not gate this step on `if: env.VERDICT_*`
+        # (step env is not visible to the same step's `if`). The script skips when
+        # VERDICT_API_URL / VERDICT_CI_TOKEN / VERDICT_PROJECT_ID are unset, and
+        # only writes verdict-ingest.json on HTTP 2xx (sets outputs.wrote).
+        id: ingest
+        if: always()
+        continue-on-error: true
+        env:
+          VERDICT_API_URL: ${{ secrets.VERDICT_API_URL }}
+          VERDICT_CI_TOKEN: ${{ secrets.VERDICT_CI_TOKEN }}
+          VERDICT_PROJECT_ID: ${{ secrets.VERDICT_PROJECT_ID }}
+          VERDICT_PROJECT_KEY: ${{ vars.VERDICT_PROJECT_KEY || 'TMS' }}
+          VERDICT_BRANCH: ${{ github.head_ref || github.ref_name }}
+          VERDICT_COMMIT_SHA: ${{ github.sha }}
+          VERDICT_PIPELINE_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERDICT_RUN_NAME: ci-e2e-${{ github.run_id }}
+          VERDICT_INGEST_OUT: verdict-ingest.json
+        run: |
+          bash scripts/ci-ingest-junit.sh e2e-junit.xml
+          if [ -f verdict-ingest.json ]; then
+            echo "wrote=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Format Verdict PR summary
+        id: cisummary
+        if: >-
+          always() &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.ingest.outputs.wrote == 'true'
+        continue-on-error: true
+        run: |
+          if [ ! -f verdict-ingest.json ] || [ ! -f e2e-junit.xml ]; then
+            echo "verdict summary: skipped (missing ingest/junit artifacts)"
+            exit 0
+          fi
+          go run ./cmd/cisummary \
+            -ingest verdict-ingest.json \
+            -junit e2e-junit.xml \
+            -out verdict-pr-summary.md
+          if [ -f verdict-pr-summary.md ]; then
+            echo "wrote=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Post Verdict PR summary comment
+        if: >-
+          always() &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          steps.cisummary.outputs.wrote == 'true'
+        continue-on-error: true
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- verdict-ci-summary -->';
+            const body = fs.readFileSync('verdict-pr-summary.md', 'utf8');
+            if (!body.includes(marker)) {
+              core.warning('verdict PR summary missing marker; skipping comment');
+              return;
+            }
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number, per_page: 100,
+            });
+            const existing = comments.find(c => c.user && c.user.type === 'Bot' && c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner, repo, comment_id: existing.id, body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner, repo, issue_number, body,
+              });
+            }
+      - name: Upload E2E JUnit
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-junit
+          path: |
+            e2e-junit.xml
+            e2e-gotest.jsonl
+            e2e-gotest.stderr
+            verdict-ingest.json
+            verdict-pr-summary.md
+          if-no-files-found: ignore
 
   lint:
     name: golangci-lint

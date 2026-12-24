@@ -32,8 +32,10 @@ func catalogMux(t *testing.T) http.Handler {
 	authSvc := &service.AuthService{Store: store}
 	catalogSvc := &service.CatalogService{Store: store}
 	issueLinkSvc := &service.IssueLinkService{Store: store}
+	searchSvc := &service.SearchService{Store: store}
+	runSvc := &service.RunService{Store: store}
 	return server.NewMuxWithAuth(
-		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc},
+		&server.PublicAPI{DB: store, Auth: authSvc, Catalog: catalogSvc, IssueLinks: issueLinkSvc, Search: searchSvc, Runs: runSvc},
 		&server.OperatorAPI{Auth: authSvc},
 		server.Options{OperatorKey: e2eOperatorKey, Tokens: store},
 	)
@@ -57,6 +59,7 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 	var projectScopedSecret string
 
 	t.Run("projects_crud_and_validation", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.catalog.project_create_validation")
 		for _, bad := range []string{"a", "TOOLONGKEY1", "Bad-Key", "1ABC", "ab"} {
 			rec := mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{
 				"key": bad, "name": "n",
@@ -226,6 +229,7 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 	})
 
 	t.Run("suites_nestable_tree", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.catalog.suite_nesting_and_cycles")
 		_ = mustJSON(t, mux, http.MethodPost, "/v1/projects", adminA.Secret, map[string]any{
 			"key": "BCKND", "name": "Backend",
 		})
@@ -352,6 +356,13 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 	})
 
 	t.Run("test_cases_fields_codes_concurrency", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.catalog.case_create_full_fields")
+		declareAutomationKey(t, "e2e.catalog.case_code_sequential_concurrent")
+		declareAutomationKey(t, "e2e.catalog.case_status_values")
+		declareAutomationKey(t, "e2e.catalog.automation_key_unique_per_project")
+		declareAutomationKey(t, "e2e.catalog.tags_normalized")
+		declareAutomationKey(t, "e2e.catalog.case_concurrent_edit_conflict")
+		declareAutomationKey(t, "e2e.catalog.case_soft_delete_preserves_history")
 		suite := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/suites", rwTok.Secret, map[string]any{
 			"name": "CasesHome",
 		})
@@ -470,7 +481,7 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 			t.Fatalf("reuse key: %d %s", reuse.Code, reuse.Body.String())
 		}
 
-		tagged := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases?tag=smoke", roTok.Secret, nil)
+		tagged := mustJSON(t, mux, http.MethodGet, "/v1/projects/TMS/test-cases?tags=smoke", roTok.Secret, nil)
 		if tagged.Code != http.StatusOK || !strings.Contains(tagged.Body.String(), caseBody.Code) {
 			t.Fatalf("tag filter: %d %s", tagged.Code, tagged.Body.String())
 		}
@@ -534,6 +545,125 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 			t.Fatalf("If-Match stale: %d %s", staleHeader.Code, staleHeader.Body.String())
 		}
 
+		// Real concurrent PATCH CAS race: two clients share the same version;
+		// exactly one must win (200 + version bump), the other must get 409.
+		raceCase := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
+			"title": "CAS race seed",
+		})
+		if raceCase.Code != http.StatusCreated {
+			t.Fatalf("cas race seed: %d %s", raceCase.Code, raceCase.Body.String())
+		}
+		var raceSeed struct {
+			Code    string `json:"code"`
+			Version int    `json:"version"`
+		}
+		mustDecode(t, raceCase.Body, &raceSeed)
+		const racers = 2
+		type raceResult struct {
+			code int
+			body []byte
+			err  error
+		}
+		bodies := make([][]byte, racers)
+		for i := 0; i < racers; i++ {
+			b, err := json.Marshal(map[string]any{
+				"version": raceSeed.Version,
+				"title":   fmt.Sprintf("CAS winner-%d", i),
+			})
+			if err != nil {
+				t.Fatalf("cas race marshal %d: %v", i, err)
+			}
+			bodies[i] = b
+		}
+		results := make([]raceResult, racers)
+		var raceWG sync.WaitGroup
+		raceWG.Add(racers)
+		startBarrier := make(chan struct{})
+		for i := 0; i < racers; i++ {
+			i := i
+			go func() {
+				defer raceWG.Done()
+				<-startBarrier
+				req, err := http.NewRequest(http.MethodPatch, "/v1/test-cases/"+raceSeed.Code, bytes.NewReader(bodies[i]))
+				if err != nil {
+					results[i] = raceResult{err: err}
+					return
+				}
+				req.Header.Set("Authorization", "Bearer "+rwTok.Secret)
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				results[i] = raceResult{code: rec.Code, body: append([]byte(nil), rec.Body.Bytes()...)}
+			}()
+		}
+		close(startBarrier)
+		raceWG.Wait()
+
+		var winners, conflicts int
+		var winningTitle string
+		var winningVersion int
+		for i, r := range results {
+			if r.err != nil {
+				t.Fatalf("cas race request %d: %v", i, r.err)
+			}
+			switch r.code {
+			case http.StatusOK:
+				winners++
+				var okBody struct {
+					Version int    `json:"version"`
+					Title   string `json:"title"`
+				}
+				if err := json.Unmarshal(r.body, &okBody); err != nil {
+					t.Fatalf("cas winner decode %d: %v body=%s", i, err, r.body)
+				}
+				if okBody.Version != raceSeed.Version+1 {
+					t.Fatalf("cas winner version: got %d want %d", okBody.Version, raceSeed.Version+1)
+				}
+				if okBody.Title != fmt.Sprintf("CAS winner-%d", i) {
+					t.Fatalf("cas winner title: got %q", okBody.Title)
+				}
+				winningTitle = okBody.Title
+				winningVersion = okBody.Version
+			case http.StatusConflict:
+				conflicts++
+				var problem struct {
+					Type   string  `json:"type"`
+					Title  string  `json:"title"`
+					Status int     `json:"status"`
+					Detail *string `json:"detail"`
+				}
+				if err := json.Unmarshal(r.body, &problem); err != nil {
+					t.Fatalf("cas conflict ProblemDetails decode %d: %v body=%s", i, err, r.body)
+				}
+				if problem.Status != http.StatusConflict {
+					t.Fatalf("cas conflict status field: got %d", problem.Status)
+				}
+				if problem.Type == "" {
+					t.Fatalf("cas conflict missing type: %s", r.body)
+				}
+				if problem.Title == "" {
+					t.Fatalf("cas conflict missing title: %s", r.body)
+				}
+			default:
+				t.Fatalf("cas race unexpected status %d: %s", r.code, r.body)
+			}
+		}
+		if winners != 1 || conflicts != 1 {
+			t.Fatalf("cas race outcomes: winners=%d conflicts=%d results=%+v", winners, conflicts, results)
+		}
+		final := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+raceSeed.Code, roTok.Secret, nil)
+		if final.Code != http.StatusOK {
+			t.Fatalf("cas final get: %d %s", final.Code, final.Body.String())
+		}
+		var finalBody struct {
+			Version int    `json:"version"`
+			Title   string `json:"title"`
+		}
+		mustDecode(t, final.Body, &finalBody)
+		if finalBody.Version != winningVersion || finalBody.Title != winningTitle {
+			t.Fatalf("cas final state lost update: got %+v want version=%d title=%q", finalBody, winningVersion, winningTitle)
+		}
+
 		revs := mustJSON(t, mux, http.MethodGet, "/v1/test-cases/"+caseBody.Code+"/revisions", roTok.Secret, nil)
 		if revs.Code != http.StatusOK {
 			t.Fatalf("revisions: %d %s", revs.Code, revs.Body.String())
@@ -588,44 +718,68 @@ func TestCatalogProjectsSuitesCases(t *testing.T) {
 		}
 
 		const n = 20
-		codes := make([]string, n)
-		errs := make([]error, n)
+		type createResult struct {
+			code   string
+			status int
+			body   []byte
+			err    error
+		}
+		payloads := make([][]byte, n)
+		for i := 0; i < n; i++ {
+			b, err := json.Marshal(map[string]any{"title": fmt.Sprintf("concurrent-%d", i)})
+			if err != nil {
+				t.Fatalf("concurrent marshal %d: %v", i, err)
+			}
+			payloads[i] = b
+		}
+		createResults := make([]createResult, n)
 		var wg sync.WaitGroup
 		wg.Add(n)
 		for i := 0; i < n; i++ {
 			i := i
 			go func() {
 				defer wg.Done()
-				rec := mustJSON(t, mux, http.MethodPost, "/v1/projects/TMS/test-cases", rwTok.Secret, map[string]any{
-					"title": fmt.Sprintf("concurrent-%d", i),
-				})
-				if rec.Code != http.StatusCreated {
-					errs[i] = fmt.Errorf("status %d: %s", rec.Code, rec.Body.String())
+				req, err := http.NewRequest(http.MethodPost, "/v1/projects/TMS/test-cases", bytes.NewReader(payloads[i]))
+				if err != nil {
+					createResults[i] = createResult{err: err}
 					return
 				}
+				req.Header.Set("Authorization", "Bearer "+rwTok.Secret)
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
 				var b struct {
 					Code string `json:"code"`
 				}
-				if err := json.NewDecoder(rec.Body).Decode(&b); err != nil {
-					errs[i] = err
-					return
+				if rec.Code == http.StatusCreated {
+					if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+						createResults[i] = createResult{status: rec.Code, body: append([]byte(nil), rec.Body.Bytes()...), err: err}
+						return
+					}
 				}
-				codes[i] = b.Code
+				createResults[i] = createResult{
+					code:   b.Code,
+					status: rec.Code,
+					body:   append([]byte(nil), rec.Body.Bytes()...),
+				}
 			}()
 		}
 		wg.Wait()
 		seen := map[string]struct{}{}
-		for i, c := range codes {
-			if errs[i] != nil {
-				t.Fatalf("concurrent create %d: %v", i, errs[i])
+		for i, r := range createResults {
+			if r.err != nil {
+				t.Fatalf("concurrent create %d: %v", i, r.err)
 			}
-			if c == "" {
+			if r.status != http.StatusCreated {
+				t.Fatalf("concurrent create %d: status %d: %s", i, r.status, r.body)
+			}
+			if r.code == "" {
 				t.Fatalf("empty code at %d", i)
 			}
-			if _, ok := seen[c]; ok {
-				t.Fatalf("duplicate code %s", c)
+			if _, ok := seen[r.code]; ok {
+				t.Fatalf("duplicate code %s", r.code)
 			}
-			seen[c] = struct{}{}
+			seen[r.code] = struct{}{}
 		}
 	})
 }

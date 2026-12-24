@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"sync"
@@ -100,6 +101,50 @@ func TestOpenRejectsSuperuserRuntimeDSN(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsSessionUserOverlay(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// Ensure roles exist so SET ROLE verdict_app succeeds for a privileged login.
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	overlay, err := dsnWithRoleOption(cfg.AdminDSN, "verdict_app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Confirm the overlay yields current_user=verdict_app while session_user stays privileged.
+	probe, err := pgxpool.New(ctx, overlay)
+	if err != nil {
+		t.Fatalf("open overlay DSN: %v", err)
+	}
+	var currentUser, sessionUser string
+	if err := probe.QueryRow(ctx, `SELECT current_user, session_user`).Scan(&currentUser, &sessionUser); err != nil {
+		probe.Close()
+		t.Fatal(err)
+	}
+	probe.Close()
+	if currentUser != "verdict_app" {
+		t.Fatalf("overlay current_user: got %q want verdict_app", currentUser)
+	}
+	if sessionUser == "verdict_app" {
+		t.Fatal("overlay session_user unexpectedly equals verdict_app; test cannot exercise SET ROLE rejection")
+	}
+
+	bad := cfg
+	bad.AppDSN = overlay
+	if _, err := Open(ctx, bad); err == nil {
+		t.Fatal("expected Open to reject session_user overlay (privileged login + SET ROLE verdict_app)")
+	}
+}
+
 func TestConcurrentOpen(t *testing.T) {
 	cfg, ok := integrationConfig()
 	if !ok {
@@ -169,6 +214,148 @@ func TestEnsureRolesRequiresAdminPrivilege(t *testing.T) {
 	if err := EnsureRoles(ctx, appCfg); err == nil {
 		t.Fatal("expected EnsureRoles to reject verdict_app as admin")
 	}
+}
+
+func TestEnsureRolesContinuesWhenGrantsAlreadyPresent(t *testing.T) {
+	cfg, ok := integrationConfig()
+	if !ok {
+		t.Skip("set VERDICT_ADMIN_DATABASE_URL, VERDICT_MIGRATOR_DATABASE_URL, and VERDICT_APP_DATABASE_URL for store integration tests")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	store, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	adminPool, err := pgxpool.New(ctx, cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adminPool.Close()
+
+	role := "boot_createrole_" + uuid.NewString()[:8]
+	pass := "boot-createrole-pass"
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(
+		`CREATE ROLE %s LOGIN NOSUPERUSER CREATEROLE NOCREATEDB NOINHERIT PASSWORD %s`,
+		pgxQuoteIdent(role), quoteLiteral(pass),
+	)); err != nil {
+		t.Fatalf("create createrole admin: %v", err)
+	}
+	dbName, err := databaseName(cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(
+		`GRANT CONNECT ON DATABASE %s TO %s`, pgxQuoteIdent(dbName), pgxQuoteIdent(role),
+	)); err != nil {
+		t.Fatalf("grant connect to createrole admin: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, err := pgxpool.New(context.Background(), cfg.AdminDSN)
+		if err != nil {
+			t.Errorf("cleanup pool: %v", err)
+			return
+		}
+		defer cleanup.Close()
+		if _, err := cleanup.Exec(context.Background(), `DROP OWNED BY `+pgxQuoteIdent(role)); err != nil {
+			t.Errorf("drop owned by %s: %v", role, err)
+		}
+		if _, err := cleanup.Exec(context.Background(), `DROP ROLE IF EXISTS `+pgxQuoteIdent(role)); err != nil {
+			t.Errorf("drop role %s: %v", role, err)
+		}
+	})
+
+	u, err := url.Parse(cfg.AdminDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.UserPassword(role, pass)
+	createroleDSN := u.String()
+
+	limitedPool, err := pgxpool.New(ctx, createroleDSN)
+	if err != nil {
+		t.Fatalf("open createrole admin: %v", err)
+	}
+	defer limitedPool.Close()
+
+	// Non-owner CREATEROLE admins cannot confer CREATE on schema public.
+	// PostgreSQL may WARN and still return success, so assert the privilege itself.
+	probe := "boot_grant_probe_" + uuid.NewString()[:8]
+	if _, err := adminPool.Exec(ctx, `CREATE ROLE `+pgxQuoteIdent(probe)+` NOLOGIN`); err != nil {
+		t.Fatalf("create grant probe role: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanup, err := pgxpool.New(context.Background(), cfg.AdminDSN)
+		if err != nil {
+			t.Errorf("cleanup pool: %v", err)
+			return
+		}
+		defer cleanup.Close()
+		if _, err := cleanup.Exec(context.Background(), `DROP ROLE IF EXISTS `+pgxQuoteIdent(probe)); err != nil {
+			t.Errorf("drop probe role %s: %v", probe, err)
+		}
+	})
+	if _, err := limitedPool.Exec(ctx, `GRANT CREATE ON SCHEMA public TO `+pgxQuoteIdent(probe)); err != nil && !isInsufficientPrivilege(err) {
+		t.Fatalf("limited GRANT CREATE: %v", err)
+	}
+	var probeCreate bool
+	if err := adminPool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, probe).Scan(&probeCreate); err != nil {
+		t.Fatal(err)
+	}
+	if probeCreate {
+		t.Fatal("expected limited CREATEROLE admin not to confer schema CREATE")
+	}
+	if err := grantConnectOrOK(ctx, limitedPool, dbName, "verdict_app"); err != nil {
+		t.Fatalf("grantConnectOrOK fallback: %v", err)
+	}
+	if err := grantSchemaOrOK(ctx, limitedPool, "verdict_app", false); err != nil {
+		t.Fatalf("grantSchemaOrOK fallback: %v", err)
+	}
+	if err := revokeSchemaCreateOrOK(ctx, limitedPool, "verdict_auth"); err != nil {
+		t.Fatalf("revokeSchemaCreateOrOK fallback: %v", err)
+	}
+	if err := grantRoleMembershipOrOK(ctx, limitedPool, "verdict_migrator", "verdict_auth"); err != nil {
+		t.Fatalf("grantRoleMembershipOrOK fallback: %v", err)
+	}
+
+	limited := cfg
+	limited.AdminDSN = createroleDSN
+	if err := EnsureRoles(ctx, limited); err != nil {
+		t.Fatalf("EnsureRoles with CREATEROLE admin after grants exist: %v", err)
+	}
+	if err := ensureHelperRolesDSN(ctx, createroleDSN, cfg.MigratorDSN); err != nil {
+		t.Fatalf("EnsureHelperRoles with CREATEROLE admin after grants exist: %v", err)
+	}
+
+	// After every helper schema-public DDL migration is recorded, helper CREATE
+	// is not required even if a helper currently holds CREATE. A CREATEROLE
+	// admin cannot SELECT schema_migrations, so the check must use the migrator
+	// DSN rather than inferring from current privileges.
+	if _, err := adminPool.Exec(ctx, `GRANT CREATE ON SCHEMA public TO verdict_auth, verdict_operator`); err != nil {
+		t.Fatalf("grant helper CREATE: %v", err)
+	}
+	needCreate, err := helperRolesNeedSchemaCreate(ctx, limitedPool, cfg.MigratorDSN)
+	if err != nil {
+		t.Fatalf("helperRolesNeedSchemaCreate: %v", err)
+	}
+	if needCreate {
+		t.Fatal("expected helper CREATE to be finished after helper schema-public DDL migrations")
+	}
+	if _, err := adminPool.Exec(ctx, `REVOKE CREATE ON SCHEMA public FROM verdict_auth, verdict_operator`); err != nil {
+		t.Fatalf("restore helper CREATE revoke: %v", err)
+	}
+
+	reopen := cfg
+	reopen.BootstrapRoles = false
+	reopen.AdminDSN = createroleDSN
+	store, err = Open(ctx, reopen)
+	if err != nil {
+		t.Fatalf("Open with CREATEROLE admin after grants exist: %v", err)
+	}
+	store.Close()
 }
 
 func TestWithTenantError(t *testing.T) {
@@ -745,6 +932,24 @@ func dsnWithDatabase(dsn, dbName string) (string, error) {
 		return "", err
 	}
 	u.Path = "/" + dbName
+	return u.String(), nil
+}
+
+// dsnWithRoleOption appends libpq options=-c role=<role> so current_user becomes
+// the named role while session_user remains the authenticated login identity.
+func dsnWithRoleOption(dsn, role string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	// libpq options must keep a real space before the GUC name. url.Values.Encode
+	// turns spaces into "+", which Postgres then treats as part of the GUC name.
+	opt := "options=-c%20role%3D" + url.PathEscape(role)
+	if u.RawQuery == "" {
+		u.RawQuery = opt
+	} else {
+		u.RawQuery += "&" + opt
+	}
 	return u.String(), nil
 }
 

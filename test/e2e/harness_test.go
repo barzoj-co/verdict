@@ -180,6 +180,7 @@ func TestAppendOnlyStorageLevel(t *testing.T) {
 }
 
 func TestLiveHTTPHealthAndReadyz(t *testing.T) {
+	declareAutomationKey(t, "e2e.ops.health_endpoints")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	store, err := postgres.Open(ctx, cfg)
@@ -232,6 +233,11 @@ func isInsufficientPrivilege(err error) bool {
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+func isCheckViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23514"
 }
 
 func mustExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {

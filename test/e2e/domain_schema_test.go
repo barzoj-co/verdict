@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -37,7 +38,8 @@ var (
 		"test_cases",
 		"issue_links",
 		"test_runs",
-		"unmapped_results",
+		"test_results",     // UPDATE only for is_current/superseded_by flips (T-06)
+		"unmapped_results", // UPDATE only for is_current/superseded_by flips (T-07)
 		"tenants",
 	}
 	appendOnlyTables = []string{
@@ -45,12 +47,12 @@ var (
 		"test_case_revisions",
 		"test_run_expected_cases",
 		"ci_ingests",
-		"test_results",
 	}
 )
 
 func TestUnsetTenantContextBlocksDomainAccess(t *testing.T) {
-	// REQ-TEN-004: unset app.tenant_id -> 0 rows on SELECT and error on INSERT.
+	// REQ-TEN-004 / TC-TMS-6: unset app.tenant_id -> 0 rows on SELECT and error on INSERT.
+	declareAutomationKey(t, "e2e.tenant.store_enforced_isolation")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -95,7 +97,8 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 
 	fixture := seedTwinCatalog(t, admin)
 
-	t.Run("cross_tenant_read_denied", func(t *testing.T) {
+	t.Run("TC-TMS-3_isolation_cross_tenant_read_denied", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.isolation_cross_tenant_read_denied")
 		err := store.WithTenant(ctx, fixture.tenantA, func(ctx context.Context, tx pgx.Tx) error {
 			var n int
 			if err := tx.QueryRow(ctx, `SELECT count(*) FROM projects WHERE id = $1`, fixture.projectB).Scan(&n); err != nil {
@@ -123,7 +126,8 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 		}
 	})
 
-	t.Run("cross_tenant_write_denied", func(t *testing.T) {
+	t.Run("TC-TMS-5_isolation_cross_tenant_write_denied", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.isolation_cross_tenant_write_denied")
 		tx, err := store.Pool().Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -162,7 +166,8 @@ func TestCrossTenantIsolationAndCompositeFK(t *testing.T) {
 }
 
 func TestIdenticalKeysAcrossTenantsAreIsolated(t *testing.T) {
-	// REQ-TEN-005: two tenants both own TMS / TS-TMS-1 / TC-TMS-1 / same automation_key / same issue link.
+	// REQ-TEN-005 / TC-TMS-4: two tenants both own TMS / TS-TMS-1 / TC-TMS-1 / same automation_key / same issue link.
+	declareAutomationKey(t, "e2e.tenant.isolation_search_and_coverage_same_identifiers")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -232,7 +237,8 @@ func TestIdenticalKeysAcrossTenantsAreIsolated(t *testing.T) {
 }
 
 func TestVerdictAppDeleteRejectedOnEveryTable(t *testing.T) {
-	// REQ-STOR-001, REQ-STOR-003
+	// REQ-STOR-001, REQ-STOR-003 / TC-TMS-69
+	declareAutomationKey(t, "e2e.storage.app_role_cannot_delete_or_update_audit")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -280,7 +286,8 @@ func TestVerdictAppDeleteRejectedOnEveryTable(t *testing.T) {
 }
 
 func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
-	// REQ-STOR-002, REQ-STOR-003
+	// REQ-STOR-002, REQ-STOR-003 / TC-TMS-68
+	declareAutomationKey(t, "e2e.storage.audit_and_revisions_append_only")
 	cfg := testConfig(t)
 	ctx := context.Background()
 	admin, store := openAdminAndStore(t, cfg)
@@ -312,12 +319,121 @@ func TestVerdictAppUpdateRejectedOnAppendOnly(t *testing.T) {
 	denyUpdate("test_case_revisions", `UPDATE test_case_revisions SET change_reason = 'tampered' WHERE id = $1`, fixture.revisionA)
 	denyUpdate("test_run_expected_cases", `UPDATE test_run_expected_cases SET test_case_code = 'X' WHERE run_id = $1`, fixture.runA)
 	denyUpdate("ci_ingests", `UPDATE ci_ingests SET matched_count = 99 WHERE id = $1`, fixture.ingestA)
-	denyUpdate("test_results", `UPDATE test_results SET status = 'passed' WHERE id = $1`, fixture.resultA)
+	denyUpdate("test_results_status", `UPDATE test_results SET status = 'passed' WHERE id = $1`, fixture.resultA)
+	denyUpdate("unmapped_results_status", `UPDATE unmapped_results SET status = 'passed' WHERE id = $1`, fixture.unmappedA)
+
+	tx, err := store.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, fixture.tenantA.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE test_results SET is_current = false WHERE id = $1`, fixture.resultA); err != nil {
+		t.Fatalf("is_current flip should be allowed: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE unmapped_results SET is_current = false WHERE id = $1`, fixture.unmappedA); err != nil {
+		t.Fatalf("unmapped is_current flip should be allowed: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, table := range appendOnlyTables {
 		_ = table // enumerated above; keep list for documentation parity with mutableDomainTables
 	}
 	_ = mutableDomainTables
+}
+
+func TestImmutabilityTriggersBlockPrivilegedMutation(t *testing.T) {
+	// Migration 013: triggers reject UPDATE/DELETE even for roles that bypass grants.
+	// Helper coverage for TC-TMS-67/68 (no separate catalog automation_key).
+	cfg := testConfig(t)
+	ctx := context.Background()
+	admin, store := openAdminAndStore(t, cfg)
+	defer admin.Close()
+	defer store.Close()
+
+	fixture := seedTwinCatalog(t, admin)
+
+	deny := func(name, sql string, args ...any) {
+		t.Helper()
+		_, err := admin.Exec(ctx, sql, args...)
+		if err == nil {
+			t.Fatalf("%s: expected trigger rejection", name)
+		}
+		if !isInsufficientPrivilege(err) && !isCheckViolation(err) {
+			t.Fatalf("%s: expected immutability denial, got: %v", name, err)
+		}
+	}
+
+	deny("audit_log update", `UPDATE audit_log SET action = 'tampered' WHERE tenant_id = $1`, fixture.tenantA)
+	deny("audit_log delete", `DELETE FROM audit_log WHERE tenant_id = $1`, fixture.tenantA)
+	deny("revision update", `UPDATE test_case_revisions SET change_reason = 'tampered' WHERE id = $1`, fixture.revisionA)
+	deny("revision delete", `DELETE FROM test_case_revisions WHERE id = $1`, fixture.revisionA)
+	deny("api_tokens token_hash", `UPDATE api_tokens SET token_hash = 'tampered' WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens scopes", `UPDATE api_tokens SET scopes = ARRAY['admin'] WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens project_ids", `UPDATE api_tokens SET project_ids = ARRAY[$1]::uuid[] WHERE id = $2`, uuid.New(), fixture.tokenA)
+	deny("api_tokens delete", `DELETE FROM api_tokens WHERE id = $1`, fixture.tokenA)
+
+	denyAsApp := func(name, sql string, args ...any) {
+		t.Helper()
+		tx, err := store.Pool().Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, fixture.tenantA.String()); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(ctx, sql, args...)
+		if err == nil {
+			t.Fatalf("%s: expected rejection", name)
+		}
+		if !isInsufficientPrivilege(err) && !isCheckViolation(err) {
+			t.Fatalf("%s: expected immutability denial, got: %v", name, err)
+		}
+	}
+
+	// revoked_by without revoked_at fails for both runtime and privileged roles.
+	deny("api_tokens revoked_by without revoked_at",
+		`UPDATE api_tokens SET revoked_by = 'sneaky' WHERE id = $1`, fixture.tokenA)
+	denyAsApp("app revoked_by without revoked_at",
+		`UPDATE api_tokens SET revoked_by = 'sneaky' WHERE id = $1`, fixture.tokenA)
+
+	// Allowed: advance last_used_at, then reject clear/backdate.
+	touchedAt := time.Now().UTC().Truncate(time.Microsecond)
+	mustExec(t, admin, `UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`, fixture.tokenA, touchedAt)
+	deny("api_tokens clear last_used_at",
+		`UPDATE api_tokens SET last_used_at = NULL WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens backdate last_used_at",
+		`UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`, fixture.tokenA, touchedAt.Add(-time.Hour))
+	denyAsApp("app clear last_used_at",
+		`UPDATE api_tokens SET last_used_at = NULL WHERE id = $1`, fixture.tokenA)
+	denyAsApp("app backdate last_used_at",
+		`UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`, fixture.tokenA, touchedAt.Add(-time.Hour))
+
+	// Soft-revoke then reject un-revoke and revoked_by overwrite via trigger.
+	mustExec(t, admin, `UPDATE api_tokens SET revoked_at = now(), revoked_by = 'e2e' WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens unrevoke", `UPDATE api_tokens SET revoked_at = NULL WHERE id = $1`, fixture.tokenA)
+	deny("api_tokens overwrite revoked_by",
+		`UPDATE api_tokens SET revoked_by = 'other' WHERE id = $1`, fixture.tokenA)
+	denyAsApp("app overwrite revoked_by",
+		`UPDATE api_tokens SET revoked_by = 'other' WHERE id = $1`, fixture.tokenA)
+
+	// Allowed mutable columns still work for the runtime role (advance last_used_at).
+	tx, err := store.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, fixture.tenantA.String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE api_tokens SET last_used_at = $2 WHERE id = $1`,
+		fixture.tokenA, touchedAt.Add(time.Second)); err != nil {
+		t.Fatalf("advancing last_used_at should be allowed: %v", err)
+	}
 }
 
 func TestVerdictAppCannotGrantPrivileges(t *testing.T) {
@@ -365,11 +481,12 @@ func TestVerdictAppCannotGrantPrivileges(t *testing.T) {
 }
 
 func TestSingleAndMultiTenantModes(t *testing.T) {
-	// REQ-TEN-005
+	// REQ-TEN-005 / TC-TMS-7
 	cfg := testConfig(t)
 	ctx := context.Background()
 
-	t.Run("multi_mode", func(t *testing.T) {
+	t.Run("TC-TMS-7_deploy_single_and_multi_mode", func(t *testing.T) {
+		declareAutomationKey(t, "e2e.tenant.deploy_single_and_multi_mode")
 		multi := cfg
 		multi.Mode = postgres.ModeMulti
 		store, err := postgres.Open(ctx, multi)
@@ -380,33 +497,31 @@ func TestSingleAndMultiTenantModes(t *testing.T) {
 		if store.DefaultTenant != uuid.Nil {
 			t.Fatalf("multi mode must not set DefaultTenant, got %s", store.DefaultTenant)
 		}
-	})
 
-	t.Run("single_mode", func(t *testing.T) {
 		slug := "default-" + uuid.NewString()[:8]
 		single := cfg
 		single.Mode = postgres.ModeSingle
 		single.DefaultTenantSlug = slug
-		store, err := postgres.Open(ctx, single)
+		storeSingle, err := postgres.Open(ctx, single)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer store.Close()
+		defer storeSingle.Close()
 
 		want := postgres.DefaultTenantID(slug)
-		if store.DefaultTenant != want {
-			t.Fatalf("DefaultTenant: got %s want %s", store.DefaultTenant, want)
+		if storeSingle.DefaultTenant != want {
+			t.Fatalf("DefaultTenant: got %s want %s", storeSingle.DefaultTenant, want)
 		}
 
-		err = store.WithTenant(ctx, store.DefaultTenant, func(ctx context.Context, tx pgx.Tx) error {
+		err = storeSingle.WithTenant(ctx, storeSingle.DefaultTenant, func(ctx context.Context, tx pgx.Tx) error {
 			var got string
-			if err := tx.QueryRow(ctx, `SELECT slug FROM tenants WHERE id = $1`, store.DefaultTenant).Scan(&got); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT slug FROM tenants WHERE id = $1`, storeSingle.DefaultTenant).Scan(&got); err != nil {
 				return err
 			}
 			if got != slug {
 				t.Fatalf("slug: got %q want %q", got, slug)
 			}
-			_, err := tx.Exec(ctx, `UPDATE tenants SET name = 'kept-name', status = 'suspended' WHERE id = $1`, store.DefaultTenant)
+			_, err := tx.Exec(ctx, `UPDATE tenants SET name = 'kept-name', status = 'suspended' WHERE id = $1`, storeSingle.DefaultTenant)
 			return err
 		})
 		if err != nil {
@@ -534,8 +649,8 @@ func seedTwinCatalog(t *testing.T, admin *pgxpool.Pool) twinCatalog {
 		f.tenantA, f.resultA, f.runA, f.caseA, f.ingestA)
 	mustExec(t, admin, `
 		INSERT INTO unmapped_results (
-			tenant_id, id, run_id, ingest_id, raw_identifier, status
-		) VALUES ($1, $2, $3, $4, 'UnknownTest', 'failed')`,
+			tenant_id, id, run_id, ingest_id, automation_key, raw_identifier, raw_name, status
+		) VALUES ($1, $2, $3, $4, 'UnknownTest', 'UnknownTest', 'UnknownTest', 'failed')`,
 		f.tenantA, f.unmappedA, f.runA, f.ingestA)
 	mustExec(t, admin, `
 		INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id)

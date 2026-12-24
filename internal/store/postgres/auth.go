@@ -237,18 +237,12 @@ func (s *Store) CreateToken(ctx context.Context, tenantID uuid.UUID, in CreateTo
 		if err != nil {
 			return err
 		}
-		details, _ := json.Marshal(map[string]any{
+		return insertAudit(ctx, tx, tenantID, actor, actorType, "token.create", "api_token", out.ID.String(), map[string]any{
 			"name":        in.Name,
 			"scopes":      in.Scopes,
 			"actor_type":  in.ActorType,
 			"project_ids": in.ProjectIDs,
 		})
-		_, err = tx.Exec(ctx, `
-			INSERT INTO audit_log (tenant_id, actor, actor_type, action, entity_type, entity_id, details)
-			VALUES ($1, $2, $3, 'token.create', 'api_token', $4, $5::jsonb)`,
-			tenantID, actor, actorType, out.ID.String(), string(details),
-		)
-		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("postgres: create token: %w", err)
@@ -311,13 +305,9 @@ func (s *Store) RevokeToken(ctx context.Context, tenantID, tokenID uuid.UUID, ac
 			// Already revoked: treat as success (idempotent) without duplicate audit.
 			return nil
 		}
-		details, _ := json.Marshal(map[string]any{"revoked_by": actor})
-		_, err = tx.Exec(ctx, `
-			INSERT INTO audit_log (tenant_id, actor, actor_type, action, entity_type, entity_id, details)
-			VALUES ($1, $2, $3, 'token.revoke', 'api_token', $4, $5::jsonb)`,
-			tenantID, actor, actorType, tokenID.String(), string(details),
-		)
-		return err
+		return insertAudit(ctx, tx, tenantID, actor, actorType, "token.revoke", "api_token", tokenID.String(), map[string]any{
+			"revoked_by": actor,
+		})
 	})
 	if errors.Is(err, ErrNotFound) {
 		return ErrNotFound
@@ -348,29 +338,28 @@ func (s *Store) ListAuditLog(ctx context.Context, tenantID uuid.UUID, p ListAudi
 	)
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		offset := p.Offset
-		if p.Cursor != "" {
-			if parsed, err := uuid.Parse(p.Cursor); err == nil {
-				// Cursor is the last seen audit id; fetch rows after that created_at/id.
-				var createdAt time.Time
-				cerr := tx.QueryRow(ctx, `SELECT created_at FROM audit_log WHERE id = $1`, parsed).Scan(&createdAt)
-				if cerr == nil {
-					rows, err := tx.Query(ctx, `
-						SELECT id, actor, actor_type, action, entity_type, entity_id, details, created_at
-						FROM audit_log
-						WHERE ($1 = '' OR entity_type = $1)
-						  AND ($2 = '' OR action = $2)
-						  AND (created_at, id) < ($3, $4)
-						ORDER BY created_at DESC, id DESC
-						LIMIT $5`,
-						p.EntityType, p.Action, createdAt, parsed, p.Limit+1,
-					)
-					if err != nil {
-						return err
-					}
-					defer rows.Close()
-					return scanAuditRows(rows, p.Limit, &out, &nextCursor)
-				}
+		var createdAt time.Time
+		parsed, ok, err := ResolveUUIDCursor(ctx, tx, p.Cursor, `SELECT created_at FROM audit_log WHERE id = $1`, &createdAt)
+		if err != nil {
+			return err
+		}
+		if ok {
+			// Cursor is the last seen audit id; fetch rows after that created_at/id.
+			rows, err := tx.Query(ctx, `
+				SELECT id, actor, actor_type, action, entity_type, entity_id, details, created_at
+				FROM audit_log
+				WHERE ($1 = '' OR entity_type = $1)
+				  AND ($2 = '' OR action = $2)
+				  AND (created_at, id) < ($3, $4)
+				ORDER BY created_at DESC, id DESC
+				LIMIT $5`,
+				p.EntityType, p.Action, createdAt, parsed, p.Limit+1,
+			)
+			if err != nil {
+				return err
 			}
+			defer rows.Close()
+			return scanAuditRows(rows, p.Limit, &out, &nextCursor)
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT id, actor, actor_type, action, entity_type, entity_id, details, created_at

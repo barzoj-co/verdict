@@ -4,7 +4,8 @@
 
 -- Migrator is NOINHERIT; act as the function owner to replace it.
 -- Helper CREATE on schema public must still be granted (EnsureHelperRoles) until
--- this migration is recorded; afterwards admin bootstrap revokes CREATE.
+-- every helper schema-public DDL migration is recorded (including later replaces
+-- such as 015); afterwards admin bootstrap revokes CREATE.
 SET LOCAL ROLE verdict_operator;
 
 CREATE OR REPLACE FUNCTION operator_create_tenant(

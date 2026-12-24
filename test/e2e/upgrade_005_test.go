@@ -155,18 +155,36 @@ func TestAuthAuditUpgradeFromT01(t *testing.T) {
 
 	assertSecurityDefinerACLs(t, upgradeAdmin)
 
-	// Admin EnsureHelperRoles (post-migrate) must revoke CREATE once 005 applied.
+	// After 006 only, later helper DDL (015) is still pending, so CREATE must remain.
 	if err := postgres.EnsureHelperRoles(ctx, adminDSN); err != nil {
-		t.Fatalf("EnsureHelperRoles after 005: %v", err)
+		t.Fatalf("EnsureHelperRoles after 006: %v", err)
 	}
 	for _, role := range []string{"verdict_auth", "verdict_operator"} {
 		var hasCreate bool
 		if err := upgradeAdmin.QueryRow(ctx, `
 			SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); err != nil {
-			t.Fatalf("post-ensure CREATE %s: %v", role, err)
+			t.Fatalf("post-006 CREATE %s: %v", role, err)
+		}
+		if !hasCreate {
+			t.Fatalf("%s lost CREATE on schema public while helper DDL migrations remain pending", role)
+		}
+	}
+
+	// Finish remaining migrations, then post-migrate hardening must revoke CREATE.
+	if err := postgres.Migrate(ctx, migratorDSN); err != nil {
+		t.Fatalf("migrate remaining after 006: %v", err)
+	}
+	if err := postgres.EnsureHelperRoles(ctx, adminDSN); err != nil {
+		t.Fatalf("EnsureHelperRoles after latest: %v", err)
+	}
+	for _, role := range []string{"verdict_auth", "verdict_operator"} {
+		var hasCreate bool
+		if err := upgradeAdmin.QueryRow(ctx, `
+			SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&hasCreate); err != nil {
+			t.Fatalf("post-latest CREATE %s: %v", role, err)
 		}
 		if hasCreate {
-			t.Fatalf("%s retained CREATE on schema public after EnsureHelperRoles", role)
+			t.Fatalf("%s retained CREATE on schema public after EnsureHelperRoles at latest", role)
 		}
 	}
 

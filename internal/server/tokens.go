@@ -2,14 +2,13 @@ package server
 
 import (
 	"context"
-	"errors"
 
 	"github.com/google/uuid"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
-	"github.com/barzoj-co/verdict/internal/store/postgres"
 )
 
 // CreateToken creates a scoped API token (admin).
@@ -19,7 +18,7 @@ func (a *PublicAPI) CreateToken(ctx context.Context, request publicapi.CreateTok
 		return publicapi.CreateToken401JSONResponse(problem("Unauthorized", 401)), nil
 	}
 	if a.Auth == nil || request.Body == nil {
-		return publicapi.CreateToken400JSONResponse(problem("Bad Request", 400)), nil
+		return publicapi.CreateToken400JSONResponse(problemWithDetail("Bad Request", 400, "request body is required")), nil
 	}
 	scopes := make([]string, 0, len(request.Body.Scopes))
 	for _, s := range request.Body.Scopes {
@@ -37,18 +36,21 @@ func (a *PublicAPI) CreateToken(ctx context.Context, request publicapi.CreateTok
 		ProjectIDs: projectIDs,
 		ExpiresAt:  request.Body.ExpiresAt,
 	})
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.CreateToken403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, service.ErrInvalid) {
-		return publicapi.CreateToken400JSONResponse(problem("Bad Request", 400)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 403:
+				return publicapi.CreateToken403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.CreateToken400JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.CreateToken201JSONResponse{
 		Secret: res.Secret,
-		Token:  mapAPIToken(res.Token),
+		Token:  apiencode.MapAPIToken(res.Token),
 	}, nil
 }
 
@@ -63,15 +65,19 @@ func (a *PublicAPI) ListTokens(ctx context.Context, request publicapi.ListTokens
 	}
 	includeRevoked := request.Params.IncludeRevoked != nil && *request.Params.IncludeRevoked
 	items, err := a.Auth.ListTokens(ctx, p, includeRevoked)
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListTokens403JSONResponse(problem("Forbidden", 403)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 403:
+				return publicapi.ListTokens403JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonApiToken, 0, len(items))
 	for _, t := range items {
-		out = append(out, mapAPIToken(t))
+		out = append(out, apiencode.MapAPIToken(t))
 	}
 	return publicapi.ListTokens200JSONResponse{Items: out}, nil
 }
@@ -86,13 +92,16 @@ func (a *PublicAPI) RevokeToken(ctx context.Context, request publicapi.RevokeTok
 		return publicapi.RevokeToken403JSONResponse(problem("Forbidden", 403)), nil
 	}
 	err := a.Auth.RevokeToken(ctx, p, request.TokenId)
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.RevokeToken403JSONResponse(problem("Forbidden", 403)), nil
-	}
-	if errors.Is(err, postgres.ErrNotFound) {
-		return publicapi.RevokeToken404JSONResponse(problem("Not Found", 404)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 403:
+				return publicapi.RevokeToken403JSONResponse(m.Public()), nil
+			case 404:
+				return publicapi.RevokeToken404JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	return publicapi.RevokeToken204Response{}, nil
@@ -107,7 +116,7 @@ func (a *PublicAPI) ListAuditLog(ctx context.Context, request publicapi.ListAudi
 	if a.Auth == nil {
 		return publicapi.ListAuditLog403JSONResponse(problem("Forbidden", 403)), nil
 	}
-	params := postgres.ListAuditLogParams{}
+	params := service.ListAuditLogParams{}
 	if request.Params.Limit != nil {
 		params.Limit = int(*request.Params.Limit)
 	}
@@ -124,15 +133,21 @@ func (a *PublicAPI) ListAuditLog(ctx context.Context, request publicapi.ListAudi
 		params.Action = *request.Params.Action
 	}
 	items, next, err := a.Auth.ListAuditLog(ctx, p, params)
-	if errors.Is(err, service.ErrForbidden) {
-		return publicapi.ListAuditLog403JSONResponse(problem("Forbidden", 403)), nil
-	}
+
 	if err != nil {
+		if m, ok := MapError(err); ok {
+			switch m.Status {
+			case 403:
+				return publicapi.ListAuditLog403JSONResponse(m.Public()), nil
+			case 400:
+				return publicapi.ListAuditLog400JSONResponse(m.Public()), nil
+			}
+		}
 		return nil, err
 	}
 	out := make([]publicapi.VerdictCommonAuditEntry, 0, len(items))
 	for _, e := range items {
-		out = append(out, mapAuditEntry(e))
+		out = append(out, apiencode.MapAuditEntry(e))
 	}
 	resp := publicapi.ListAuditLog200JSONResponse{Items: out}
 	if next != "" {

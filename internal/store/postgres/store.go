@@ -27,7 +27,8 @@ type Store struct {
 type Config struct {
 	// AdminDSN is optional and used only when BootstrapRoles is true,
 	// or to create extensions (pg_trgm) when provided without bootstrap.
-	// First boot requires a superuser or CREATEROLE connection.
+	// First boot requires a superuser, or a database+schema owner with CREATEROLE
+	// (CONNECT/schema GRANTs and CREATE EXTENSION need ownership beyond CREATEROLE alone).
 	AdminDSN string
 	// MigratorDSN is required and used to apply migrations as verdict_migrator.
 	MigratorDSN string
@@ -44,6 +45,14 @@ type Config struct {
 	Mode Mode
 	// DefaultTenantSlug configures the single tenant when Mode is ModeSingle.
 	DefaultTenantSlug string
+
+	// Optional runtime pool overrides (zero = built-in default from DefaultPoolSettings).
+	PoolMaxConns          int32
+	PoolConnectTimeout    time.Duration
+	PoolStatementTimeout  time.Duration
+	PoolMaxConnIdleTime   time.Duration
+	PoolMaxConnLifetime   time.Duration
+	PoolHealthCheckPeriod time.Duration
 }
 
 // Open optionally bootstraps roles, migrates as verdict_migrator, then opens a verdict_app pool.
@@ -74,7 +83,7 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 				return err
 			}
 		} else if cfg.AdminDSN != "" {
-			if err := EnsureHelperRoles(ctx, cfg.AdminDSN); err != nil {
+			if err := ensureHelperRolesDSN(ctx, cfg.AdminDSN, cfg.MigratorDSN); err != nil {
 				return err
 			}
 			if err := EnsureExtensions(ctx, cfg.AdminDSN); err != nil {
@@ -87,10 +96,11 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		if err := Migrate(ctx, cfg.MigratorDSN); err != nil {
 			return err
 		}
-		// Re-run helper grants after migrate so post-005 path revokes CREATE on
-		// public (migrator cannot revoke admin-granted schema privileges).
+		// Re-run helper grants after migrate so CREATE on public is revoked once
+		// every helper schema-public DDL migration is recorded (migrator cannot
+		// revoke admin-granted schema privileges).
 		if cfg.AdminDSN != "" {
-			if err := EnsureHelperRoles(ctx, cfg.AdminDSN); err != nil {
+			if err := ensureHelperRolesDSN(ctx, cfg.AdminDSN, cfg.MigratorDSN); err != nil {
 				return err
 			}
 		}
@@ -99,7 +109,11 @@ func Open(ctx context.Context, cfg Config) (*Store, error) {
 		return nil, err
 	}
 
-	pool, err := pgxpool.New(ctx, cfg.AppDSN)
+	poolCfg, err := buildAppPoolConfig(cfg.AppDSN, ResolvePoolSettings(cfg))
+	if err != nil {
+		return nil, err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: open app pool: %w", err)
 	}
@@ -157,18 +171,35 @@ func withBootstrapLock(ctx context.Context, dsn string, fn func() error) error {
 }
 
 func assertRuntimeRole(ctx context.Context, pool *pgxpool.Pool) error {
-	var user string
-	var super, bypass bool
+	// Reject SET ROLE / options=-c role=… overlays: both login (session_user)
+	// and effective (current_user) identities must be the non-privileged app role.
+	var currentUser, sessionUser string
+	var currentSuper, currentBypass, sessionSuper, sessionBypass bool
 	if err := pool.QueryRow(ctx, `
-		SELECT current_user, rolsuper, rolbypassrls
-		FROM pg_roles
-		WHERE rolname = current_user`).Scan(&user, &super, &bypass); err != nil {
+		SELECT
+			current_user,
+			session_user,
+			c.rolsuper,
+			c.rolbypassrls,
+			s.rolsuper,
+			s.rolbypassrls
+		FROM pg_roles c
+		CROSS JOIN pg_roles s
+		WHERE c.rolname = current_user
+		  AND s.rolname = session_user`).Scan(
+		&currentUser, &sessionUser,
+		&currentSuper, &currentBypass,
+		&sessionSuper, &sessionBypass,
+	); err != nil {
 		return fmt.Errorf("postgres: inspect runtime role: %w", err)
 	}
-	if user != "verdict_app" {
-		return fmt.Errorf("postgres: runtime DSN must connect as verdict_app, got %q", user)
+	if currentUser != "verdict_app" {
+		return fmt.Errorf("postgres: runtime DSN must connect as verdict_app, got current_user=%q", currentUser)
 	}
-	if super || bypass {
+	if sessionUser != "verdict_app" {
+		return fmt.Errorf("postgres: runtime DSN must authenticate as verdict_app, got session_user=%q (SET ROLE overlays are rejected)", sessionUser)
+	}
+	if currentSuper || currentBypass || sessionSuper || sessionBypass {
 		return fmt.Errorf("postgres: runtime role must not be superuser or BYPASSRLS")
 	}
 	return nil

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
+	"github.com/barzoj-co/verdict/internal/apiencode"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
 	"github.com/barzoj-co/verdict/internal/store/postgres"
@@ -37,7 +38,7 @@ func (f *issueLinkHandlerStore) GetTestCaseByRef(_ context.Context, _ uuid.UUID,
 	return &tc, nil
 }
 
-func (f *issueLinkHandlerStore) ListIssueLinks(context.Context, uuid.UUID, string) ([]postgres.IssueLink, error) {
+func (f *issueLinkHandlerStore) ListIssueLinks(context.Context, uuid.UUID, string, string) ([]postgres.IssueLink, error) {
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -50,7 +51,7 @@ func (f *issueLinkHandlerStore) CreateIssueLink(_ context.Context, _ uuid.UUID, 
 	}
 	f.link = postgres.IssueLink{
 		ID: uuid.New(), TestCaseID: f.tc.ID, TestCaseCode: f.tc.Code,
-		Provider: in.Provider, IssueKey: in.IssueKey, ACID: in.ACID, URL: in.URL,
+		Provider: in.Provider, IssueKey: in.IssueKey, LinkType: in.LinkType, ACID: in.ACID, URL: in.URL,
 		VerificationStatus: in.VerificationStatus, CreatedAt: time.Now().UTC(), CreatedBy: in.CreatedBy,
 	}
 	return &postgres.CreateIssueLinkResult{Link: f.link, Created: f.created}, nil
@@ -60,7 +61,7 @@ func (f *issueLinkHandlerStore) DeleteIssueLink(context.Context, uuid.UUID, stri
 	return f.deleteErr
 }
 
-func (f *issueLinkHandlerStore) DistinctProvidersForIssue(context.Context, uuid.UUID, string, *string, bool, []uuid.UUID) ([]string, error) {
+func (f *issueLinkHandlerStore) DistinctProvidersForIssue(context.Context, uuid.UUID, string, string, *string, bool, []uuid.UUID) ([]string, error) {
 	if f.provErr != nil {
 		return nil, f.provErr
 	}
@@ -74,7 +75,7 @@ func (f *issueLinkHandlerStore) GetIssueCoverage(context.Context, uuid.UUID, pos
 	if f.coverage != nil {
 		return f.coverage, nil
 	}
-	return &postgres.IssueCoverage{IssueKey: "X", Cases: []postgres.IssueCoverageCase{}}, nil
+	return &postgres.IssueCoverage{IssueKey: "X", LinkType: postgres.IssueLinkTypeRequirement, Cases: []postgres.IssueCoverageCase{}}, nil
 }
 
 func TestIssueLinkHTTPHandlers(t *testing.T) {
@@ -102,14 +103,14 @@ func TestIssueLinkHTTPHandlers(t *testing.T) {
 	)
 
 	rec := doJSON(t, mux, http.MethodPost, "/v1/test-cases/TC-TMS-1/issue-links", secret, map[string]any{
-		"provider": "jira", "issue_key": "BCKND-426", "ac_id": "AC2", "url": "https://example.test/browse/BCKND-426",
+		"provider": "jira", "issue_key": "BCKND-426", "link_type": "requirement", "ac_id": "AC2", "url": "https://example.test/browse/BCKND-426",
 	})
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create link: %d %s", rec.Code, rec.Body.String())
 	}
 	store.created = false
 	rec = doJSON(t, mux, http.MethodPost, "/v1/test-cases/TC-TMS-1/issue-links", secret, map[string]any{
-		"provider": "jira", "issue_key": "BCKND-426",
+		"provider": "jira", "issue_key": "BCKND-426", "link_type": "requirement",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("idempotent create: %d %s", rec.Code, rec.Body.String())
@@ -121,7 +122,7 @@ func TestIssueLinkHTTPHandlers(t *testing.T) {
 	}
 
 	rec = doJSON(t, mux, http.MethodPost, "/v1/test-cases/TC-TMS-1/issue-links", secret, map[string]any{
-		"provider": "jira", "issue_key": "bad",
+		"provider": "jira", "issue_key": "bad", "link_type": "requirement",
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad key: %d", rec.Code)
@@ -149,7 +150,7 @@ func TestIssueLinkHTTPHandlers(t *testing.T) {
 
 	store.providers = []string{"jira"}
 	store.coverage = &postgres.IssueCoverage{
-		Provider: "jira", IssueKey: "BCKND-426", Branch: "main",
+		Provider: "jira", IssueKey: "BCKND-426", LinkType: postgres.IssueLinkTypeRequirement, Branch: "main",
 		Cases: []postgres.IssueCoverageCase{{
 			TestCaseID: tcID, TestCaseCode: "TC-TMS-1", ProjectKey: "TMS",
 			Provider: "jira", IssueKey: "BCKND-426", LatestStatus: "passed",
@@ -180,7 +181,10 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 	store := &issueLinkHandlerStore{
 		tc:      postgres.TestCase{ID: tcID, ProjectID: uuid.New(), Code: "TC-TMS-9"},
 		created: true,
-		link:    postgres.IssueLink{ID: uuid.New(), TestCaseID: tcID, TestCaseCode: "TC-TMS-9", Provider: "jira", IssueKey: "X-1"},
+		link: postgres.IssueLink{
+			ID: uuid.New(), TestCaseID: tcID, TestCaseCode: "TC-TMS-9",
+			Provider: "jira", IssueKey: "X-1", LinkType: postgres.IssueLinkTypeRequirement,
+		},
 	}
 	svc := &service.IssueLinkService{Store: store}
 	api := &PublicAPI{IssueLinks: svc}
@@ -263,7 +267,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 	})
 
 	t.Run("create_401", func(t *testing.T) {
-		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1"}
+		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1", LinkType: publicapi.Requirement}
 		resp, err := api.CreateIssueLink(context.Background(), publicapi.CreateIssueLinkRequestObject{CaseRef: "TC-TMS-9", Body: &body})
 		if err != nil {
 			t.Fatal(err)
@@ -283,7 +287,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 	})
 	t.Run("create_nil_service_400", func(t *testing.T) {
 		bare := &PublicAPI{}
-		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1"}
+		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1", LinkType: publicapi.Requirement}
 		resp, err := bare.CreateIssueLink(ctx, publicapi.CreateIssueLinkRequestObject{CaseRef: "TC-TMS-9", Body: &body})
 		if err != nil {
 			t.Fatal(err)
@@ -295,7 +299,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 	t.Run("create_404", func(t *testing.T) {
 		store.createErr = postgres.ErrNotFound
 		defer func() { store.createErr = nil }()
-		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1"}
+		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1", LinkType: publicapi.Requirement}
 		resp, err := api.CreateIssueLink(ctx, publicapi.CreateIssueLinkRequestObject{CaseRef: "missing", Body: &body})
 		if err != nil {
 			t.Fatal(err)
@@ -309,7 +313,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 			TenantID: rw.TenantID, Name: "ro", ActorType: auth.ActorAgent,
 			Scopes: []auth.Scope{auth.ScopeAgentRO},
 		})
-		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1"}
+		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1", LinkType: publicapi.Requirement}
 		resp, err := api.CreateIssueLink(deny, publicapi.CreateIssueLinkRequestObject{CaseRef: "TC-TMS-9", Body: &body})
 		if err != nil {
 			t.Fatal(err)
@@ -321,7 +325,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 	t.Run("create_500", func(t *testing.T) {
 		store.createErr = errors.New("insert failed")
 		defer func() { store.createErr = nil }()
-		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1"}
+		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1", LinkType: publicapi.Requirement}
 		resp, err := api.CreateIssueLink(ctx, publicapi.CreateIssueLinkRequestObject{CaseRef: "TC-TMS-9", Body: &body})
 		if err == nil || resp != nil {
 			t.Fatalf("want passthrough err, got resp=%T err=%v", resp, err)
@@ -329,7 +333,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 	})
 	t.Run("create_201", func(t *testing.T) {
 		store.created = true
-		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1"}
+		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1", LinkType: publicapi.Requirement}
 		resp, err := api.CreateIssueLink(ctx, publicapi.CreateIssueLinkRequestObject{CaseRef: "TC-TMS-9", Body: &body})
 		if err != nil {
 			t.Fatal(err)
@@ -340,7 +344,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 	})
 	t.Run("create_200_idempotent", func(t *testing.T) {
 		store.created = false
-		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1"}
+		body := publicapi.CreateIssueLinkJSONRequestBody{Provider: "custom", IssueKey: "ANY-1", LinkType: publicapi.Requirement}
 		resp, err := api.CreateIssueLink(ctx, publicapi.CreateIssueLinkRequestObject{CaseRef: "TC-TMS-9", Body: &body})
 		if err != nil {
 			t.Fatal(err)
@@ -474,7 +478,7 @@ func TestIssueLinkHandlersErrorMapping(t *testing.T) {
 		store.providers = []string{"jira"}
 		ac := "AC2"
 		store.coverage = &postgres.IssueCoverage{
-			Provider: "jira", IssueKey: "X-1", ACID: &ac, Branch: "main",
+			Provider: "jira", IssueKey: "X-1", LinkType: postgres.IssueLinkTypeRequirement, ACID: &ac, Branch: "main",
 			Cases: []postgres.IssueCoverageCase{{
 				TestCaseID: tcID, TestCaseCode: "TC-TMS-9", ProjectKey: "TMS",
 				Provider: "jira", IssueKey: "X-1", ACID: &ac, LatestStatus: "retest",
@@ -502,17 +506,17 @@ func TestMapIssueLinkAndCoverage(t *testing.T) {
 	t.Parallel()
 	ac := "AC1"
 	url := "https://example.test/x"
-	link := mapIssueLink(postgres.IssueLink{
+	link := apiencode.MapIssueLink(postgres.IssueLink{
 		ID: uuid.New(), TestCaseID: uuid.New(), TestCaseCode: "TC-A-1",
-		Provider: "jira", IssueKey: "A-1", ACID: &ac, URL: &url,
+		Provider: "jira", IssueKey: "A-1", LinkType: postgres.IssueLinkTypeBug, ACID: &ac, URL: &url,
 		VerificationStatus: "verified", CreatedAt: time.Now().UTC(), CreatedBy: "rw",
 	})
-	if link.Provider != "jira" || link.AcId == nil || *link.AcId != "AC1" {
+	if link.Provider != "jira" || link.LinkType != publicapi.Bug || link.AcId == nil || *link.AcId != "AC1" {
 		t.Fatalf("map link: %+v", link)
 	}
 
-	cov := mapIssueCoverage(postgres.IssueCoverage{
-		Provider: "github", IssueKey: "org/repo#1", Branch: "feat",
+	cov := apiencode.MapIssueCoverage(postgres.IssueCoverage{
+		Provider: "github", IssueKey: "org/repo#1", LinkType: postgres.IssueLinkTypeRequirement, Branch: "feat",
 		Cases: []postgres.IssueCoverageCase{{
 			TestCaseID: uuid.New(), TestCaseCode: "TC-A-1", ProjectKey: "A",
 			Provider: "github", IssueKey: "org/repo#1", LatestStatus: "failed",
@@ -525,6 +529,9 @@ func TestMapIssueLinkAndCoverage(t *testing.T) {
 	if cov.Provider == nil || *cov.Provider != "github" || cov.Branch == nil || *cov.Branch != "feat" {
 		t.Fatalf("map coverage meta: %+v", cov)
 	}
+	if cov.LinkType != publicapi.Requirement {
+		t.Fatalf("map coverage link_type: %s", cov.LinkType)
+	}
 	if len(cov.Cases) != 1 || cov.Cases[0].LastNStatuses == nil || len(*cov.Cases[0].LastNStatuses) != 2 {
 		t.Fatalf("map coverage cases: %+v", cov.Cases)
 	}
@@ -532,7 +539,9 @@ func TestMapIssueLinkAndCoverage(t *testing.T) {
 		t.Fatalf("map summary: %+v", cov.Summary)
 	}
 
-	empty := mapIssueCoverage(postgres.IssueCoverage{IssueKey: "NONE", Cases: nil})
+	empty := apiencode.MapIssueCoverage(postgres.IssueCoverage{
+		IssueKey: "NONE", LinkType: postgres.IssueLinkTypeRequirement, Cases: nil,
+	})
 	if empty.Provider != nil || empty.Branch != nil || len(empty.Cases) != 0 {
 		t.Fatalf("empty map: %+v", empty)
 	}

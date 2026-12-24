@@ -9,6 +9,7 @@ import (
 	publicapi "github.com/barzoj-co/verdict/gen/go/publicapi"
 	"github.com/barzoj-co/verdict/internal/auth"
 	"github.com/barzoj-co/verdict/internal/service"
+	mcptport "github.com/barzoj-co/verdict/internal/transport/mcp"
 )
 
 // DBPinger is satisfied by the Postgres store for readiness checks.
@@ -22,6 +23,10 @@ type PublicAPI struct {
 	Auth       *service.AuthService
 	Catalog    *service.CatalogService
 	IssueLinks *service.IssueLinkService
+	Search     *service.SearchService
+	Runs       *service.RunService
+	// IngestMaxBytes caps CI report XML payload size (default 10 MiB when <= 0).
+	IngestMaxBytes int64
 }
 
 // OperatorAPI implements the generated operator strict-server interface.
@@ -62,12 +67,18 @@ type Options struct {
 
 // MountPublic registers public strict handlers on mux.
 func MountPublic(mux publicapi.ServeMux, public *PublicAPI) {
-	publicapi.HandlerFromMux(publicapi.NewStrictHandler(public, nil), mux)
+	publicapi.HandlerFromMux(publicapi.NewStrictHandlerWithOptions(public, nil, publicapi.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc:  requestErrorHandler,
+		ResponseErrorHandlerFunc: responseErrorHandler,
+	}), mux)
 }
 
 // MountOperator registers operator strict handlers on mux.
 func MountOperator(mux operatorapi.ServeMux, operator *OperatorAPI) {
-	operatorapi.HandlerFromMux(operatorapi.NewStrictHandler(operator, nil), mux)
+	operatorapi.HandlerFromMux(operatorapi.NewStrictHandlerWithOptions(operator, nil, operatorapi.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc:  requestErrorHandler,
+		ResponseErrorHandlerFunc: responseErrorHandler,
+	}), mux)
 }
 
 // NewPublicMux mounts public strict handlers on a stdlib ServeMux.
@@ -90,17 +101,31 @@ func NewMux(public *PublicAPI, operator *OperatorAPI) http.Handler {
 }
 
 // NewMuxWithAuth mounts handlers and wraps them with bearer/operator auth.
+// Auth middleware always wraps the mux so zero-initialized Options fails closed
+// (unauthenticated /v1/*, /mcp, and /admin/* requests get 401; health probes stay open).
 func NewMuxWithAuth(public *PublicAPI, operator *OperatorAPI, opts Options) http.Handler {
 	mux := http.NewServeMux()
 	MountPublic(mux, public)
 	MountOperator(mux, operator)
-	if opts.Tokens == nil && opts.OperatorKey == "" {
-		return mux
-	}
+	MountMCP(mux, public)
 	return auth.Middleware(auth.MiddlewareConfig{
 		OperatorKey: opts.OperatorKey,
 		Tokens:      opts.Tokens,
 	})(mux)
+}
+
+// MountMCP registers the Streamable HTTP MCP handler at /mcp.
+func MountMCP(mux *http.ServeMux, public *PublicAPI) {
+	deps := mcptport.Deps{}
+	if public != nil {
+		deps.Catalog = public.Catalog
+		deps.IssueLinks = public.IssueLinks
+		deps.Search = public.Search
+		deps.Runs = public.Runs
+	}
+	h := mcptport.NewHandler(deps)
+	mux.Handle("/mcp", h)
+	mux.Handle("/mcp/", h)
 }
 
 // NewServer builds an http.Server with sane timeouts.

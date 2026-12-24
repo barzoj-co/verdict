@@ -11,6 +11,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Issue link roles persisted on issue_links.link_type.
+const (
+	IssueLinkTypeRequirement = "requirement"
+	IssueLinkTypeBug         = "bug"
+)
+
 // IssueLink is an active external tracker link row.
 type IssueLink struct {
 	TenantID           uuid.UUID
@@ -19,6 +25,7 @@ type IssueLink struct {
 	TestCaseCode       string
 	Provider           string
 	IssueKey           string
+	LinkType           string
 	ACID               *string
 	URL                *string
 	VerificationStatus string
@@ -31,6 +38,7 @@ type CreateIssueLinkInput struct {
 	TestCaseID         uuid.UUID
 	Provider           string
 	IssueKey           string
+	LinkType           string
 	ACID               *string
 	URL                *string
 	VerificationStatus string
@@ -47,6 +55,7 @@ type CreateIssueLinkResult struct {
 type IssueCoverageParams struct {
 	IssueKey   string
 	Provider   string // empty = resolve from active links
+	LinkType   string // required; callers default to requirement
 	ACID       *string
 	Branch     string // empty = main|master
 	LastN      int    // 0 = omit last_n_statuses
@@ -74,6 +83,7 @@ type IssueCoverageSummary struct {
 	Blocked    int
 	Skipped    int
 	Retest     int
+	Error      int
 	NotRun     int
 }
 
@@ -81,6 +91,7 @@ type IssueCoverageSummary struct {
 type IssueCoverage struct {
 	Provider string
 	IssueKey string
+	LinkType string
 	ACID     *string
 	Branch   string
 	Cases    []IssueCoverageCase
@@ -88,8 +99,9 @@ type IssueCoverage struct {
 }
 
 // DistinctProvidersForIssue returns sorted distinct providers with active links
-// for issue_key (and optional ac_id) within the caller's project visibility.
-func (s *Store) DistinctProvidersForIssue(ctx context.Context, tenantID uuid.UUID, issueKey string, acID *string, restrict bool, allowedIDs []uuid.UUID) ([]string, error) {
+// for issue_key (and optional ac_id) within the caller's project visibility,
+// filtered to the given link_type.
+func (s *Store) DistinctProvidersForIssue(ctx context.Context, tenantID uuid.UUID, issueKey string, linkType string, acID *string, restrict bool, allowedIDs []uuid.UUID) ([]string, error) {
 	var providers []string
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		query := `
@@ -101,10 +113,11 @@ func (s *Store) DistinctProvidersForIssue(ctx context.Context, tenantID uuid.UUI
 			  AND tc.deleted_at IS NULL
 			  AND p.deleted_at IS NULL
 			  AND il.external_key = $1
-			  AND ($2::text IS NULL OR COALESCE(il.ac_id, '') = COALESCE($2, ''))`
-		args := []any{issueKey, acID}
+			  AND il.link_type = $2
+			  AND ($3::text IS NULL OR COALESCE(il.ac_id, '') = COALESCE($3, ''))`
+		args := []any{issueKey, linkType, acID}
 		if restrict {
-			query += ` AND tc.project_id = ANY($3::uuid[])`
+			query += ` AND tc.project_id = ANY($4::uuid[])`
 			args = append(args, allowedIDs)
 		}
 		query += ` ORDER BY il.provider ASC`
@@ -129,20 +142,27 @@ func (s *Store) DistinctProvidersForIssue(ctx context.Context, tenantID uuid.UUI
 }
 
 // ListIssueLinks returns active links for a live test case (project not deleted).
-func (s *Store) ListIssueLinks(ctx context.Context, tenantID uuid.UUID, caseRef string) ([]IssueLink, error) {
+// When linkType is non-empty, only that role is returned.
+func (s *Store) ListIssueLinks(ctx context.Context, tenantID uuid.UUID, caseRef string, linkType string) ([]IssueLink, error) {
 	var out []IssueLink
 	err := s.WithTenant(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
 		var tc TestCase
 		if err := loadLiveCaseByRef(ctx, tx, tenantID, caseRef, &tc); err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `
-			SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.ac_id,
+		query := `
+			SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.link_type, il.ac_id,
 			       il.external_url, il.verification_status, il.created_at, il.created_by
 			FROM issue_links il
 			JOIN test_cases tc ON tc.tenant_id = il.tenant_id AND tc.id = il.test_case_id
-			WHERE il.test_case_id = $1 AND il.deleted_at IS NULL
-			ORDER BY il.created_at ASC, il.id ASC`, tc.ID)
+			WHERE il.test_case_id = $1 AND il.deleted_at IS NULL`
+		args := []any{tc.ID}
+		if linkType != "" {
+			query += ` AND il.link_type = $2`
+			args = append(args, linkType)
+		}
+		query += ` ORDER BY il.created_at ASC, il.id ASC`
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -173,7 +193,7 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 		if in.ACID != nil {
 			acKey = *in.ACID
 		}
-		existing, err := selectActiveIssueLink(ctx, tx, tenantID, tc.ID, in.Provider, in.IssueKey, acKey)
+		existing, err := selectActiveIssueLink(ctx, tx, tenantID, tc.ID, in.Provider, in.IssueKey, in.LinkType, acKey)
 		if err == nil {
 			result.Link = existing
 			result.Created = false
@@ -196,6 +216,7 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 				TestCaseCode:       tc.Code,
 				Provider:           in.Provider,
 				IssueKey:           in.IssueKey,
+				LinkType:           in.LinkType,
 				ACID:               in.ACID,
 				URL:                in.URL,
 				VerificationStatus: status,
@@ -206,19 +227,19 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 			}
 			err = tx.QueryRow(ctx, `
 				INSERT INTO issue_links (
-					tenant_id, id, test_case_id, provider, external_key, ac_id, external_url,
+					tenant_id, id, test_case_id, provider, external_key, link_type, ac_id, external_url,
 					verification_status, created_by
-				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+				) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 				RETURNING created_at`,
-				tenantID, out.ID, tc.ID, in.Provider, in.IssueKey, in.ACID, in.URL, status, in.CreatedBy,
+				tenantID, out.ID, tc.ID, in.Provider, in.IssueKey, in.LinkType, in.ACID, in.URL, status, in.CreatedBy,
 			).Scan(&out.CreatedAt)
 			if err == nil {
 				if _, err := tx.Exec(ctx, `RELEASE SAVEPOINT issue_link_insert`); err != nil {
 					return err
 				}
 				details := map[string]any{
-					"provider": in.Provider, "issue_key": in.IssueKey, "test_case_id": tc.ID.String(),
-					"verification_status": status,
+					"provider": in.Provider, "issue_key": in.IssueKey, "link_type": in.LinkType,
+					"test_case_id": tc.ID.String(), "verification_status": status,
 				}
 				if in.ACID != nil {
 					details["ac_id"] = *in.ACID
@@ -238,7 +259,7 @@ func (s *Store) CreateIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 			}
 			// Unique violation means another active row won. If that row was
 			// soft-unlinked before this SELECT, the slot is free again and we retry.
-			existing, selErr := selectActiveIssueLink(ctx, tx, tenantID, tc.ID, in.Provider, in.IssueKey, acKey)
+			existing, selErr := selectActiveIssueLink(ctx, tx, tenantID, tc.ID, in.Provider, in.IssueKey, in.LinkType, acKey)
 			if selErr == nil {
 				result.Link = existing
 				result.Created = false
@@ -266,19 +287,22 @@ func (s *Store) DeleteIssueLink(ctx context.Context, tenantID uuid.UUID, caseRef
 		if err := loadLiveCaseByRef(ctx, tx, tenantID, caseRef, &tc); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `
+		var linkType string
+		err := tx.QueryRow(ctx, `
 			UPDATE issue_links
 			SET deleted_at = now(), deleted_by = $3
-			WHERE id = $1 AND test_case_id = $2 AND deleted_at IS NULL`,
-			linkID, tc.ID, actor)
+			WHERE id = $1 AND test_case_id = $2 AND deleted_at IS NULL
+			RETURNING link_type`,
+			linkID, tc.ID, actor).Scan(&linkType)
 		if err != nil {
+			if err == pgx.ErrNoRows {
+				return ErrNotFound
+			}
 			return err
-		}
-		if tag.RowsAffected() == 0 {
-			return ErrNotFound
 		}
 		return insertAudit(ctx, tx, tenantID, actor, actorType, "issue_link.delete", "issue_link", linkID.String(), map[string]any{
 			"test_case_id": tc.ID.String(),
+			"link_type":    linkType,
 		})
 	})
 	if errorsIsNotFound(err) {
@@ -295,6 +319,7 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 	out := &IssueCoverage{
 		Provider: p.Provider,
 		IssueKey: p.IssueKey,
+		LinkType: p.LinkType,
 		ACID:     p.ACID,
 		Branch:   p.Branch,
 		Cases:    []IssueCoverageCase{},
@@ -310,10 +335,11 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 			  AND p.deleted_at IS NULL
 			  AND il.external_key = $1
 			  AND il.provider = $2
-			  AND ($3::text IS NULL OR COALESCE(il.ac_id, '') = COALESCE($3, ''))`
-		args := []any{p.IssueKey, p.Provider, p.ACID}
+			  AND il.link_type = $3
+			  AND ($4::text IS NULL OR COALESCE(il.ac_id, '') = COALESCE($4, ''))`
+		args := []any{p.IssueKey, p.Provider, p.LinkType, p.ACID}
 		if p.Restrict {
-			query += ` AND tc.project_id = ANY($4::uuid[])`
+			query += ` AND tc.project_id = ANY($5::uuid[])`
 			args = append(args, p.AllowedIDs)
 		}
 		query += ` ORDER BY p.key ASC, tc.code ASC, il.created_at ASC`
@@ -375,6 +401,8 @@ func (s *Store) GetIssueCoverage(ctx context.Context, tenantID uuid.UUID, p Issu
 				out.Summary.Skipped++
 			case "retest":
 				out.Summary.Retest++
+			case "error":
+				out.Summary.Error++
 			case "not-run":
 				out.Summary.NotRun++
 			default:
@@ -402,6 +430,7 @@ func loadCaseResultStatuses(ctx context.Context, tx pgx.Tx, caseID uuid.UUID, br
 			FROM test_results trs
 			JOIN test_runs tr ON tr.tenant_id = trs.tenant_id AND tr.id = trs.run_id
 			WHERE trs.test_case_id = $1
+			  AND trs.is_current
 			  AND tr.deleted_at IS NULL
 			  AND tr.git_branch IN ('main', 'master')
 			ORDER BY trs.created_at DESC, trs.id DESC
@@ -412,6 +441,7 @@ func loadCaseResultStatuses(ctx context.Context, tx pgx.Tx, caseID uuid.UUID, br
 			FROM test_results trs
 			JOIN test_runs tr ON tr.tenant_id = trs.tenant_id AND tr.id = trs.run_id
 			WHERE trs.test_case_id = $1
+			  AND trs.is_current
 			  AND tr.deleted_at IS NULL
 			  AND tr.git_branch = $2
 			ORDER BY trs.created_at DESC, trs.id DESC
@@ -454,7 +484,7 @@ func scanIssueLinks(rows pgx.Rows, tenantID uuid.UUID, out *[]IssueLink) error {
 		var l IssueLink
 		l.TenantID = tenantID
 		if err := rows.Scan(
-			&l.ID, &l.TestCaseID, &l.TestCaseCode, &l.Provider, &l.IssueKey,
+			&l.ID, &l.TestCaseID, &l.TestCaseCode, &l.Provider, &l.IssueKey, &l.LinkType,
 			&l.ACID, &l.URL, &l.VerificationStatus, &l.CreatedAt, &l.CreatedBy,
 		); err != nil {
 			return err
@@ -464,23 +494,24 @@ func scanIssueLinks(rows pgx.Rows, tenantID uuid.UUID, out *[]IssueLink) error {
 	return rows.Err()
 }
 
-func selectActiveIssueLink(ctx context.Context, tx pgx.Tx, tenantID, caseID uuid.UUID, provider, issueKey, acKey string) (IssueLink, error) {
+func selectActiveIssueLink(ctx context.Context, tx pgx.Tx, tenantID, caseID uuid.UUID, provider, issueKey, linkType, acKey string) (IssueLink, error) {
 	var existing IssueLink
 	err := tx.QueryRow(ctx, `
-		SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.ac_id,
+		SELECT il.id, il.test_case_id, tc.code, il.provider, il.external_key, il.link_type, il.ac_id,
 		       il.external_url, il.verification_status, il.created_at, il.created_by
 		FROM issue_links il
 		JOIN test_cases tc ON tc.tenant_id = il.tenant_id AND tc.id = il.test_case_id
 		WHERE il.test_case_id = $1
 		  AND il.provider = $2
 		  AND il.external_key = $3
-		  AND COALESCE(il.ac_id, '') = $4
+		  AND il.link_type = $4
+		  AND COALESCE(il.ac_id, '') = $5
 		  AND il.deleted_at IS NULL
 		LIMIT 1`,
-		caseID, provider, issueKey, acKey,
+		caseID, provider, issueKey, linkType, acKey,
 	).Scan(
 		&existing.ID, &existing.TestCaseID, &existing.TestCaseCode, &existing.Provider, &existing.IssueKey,
-		&existing.ACID, &existing.URL, &existing.VerificationStatus, &existing.CreatedAt, &existing.CreatedBy,
+		&existing.LinkType, &existing.ACID, &existing.URL, &existing.VerificationStatus, &existing.CreatedAt, &existing.CreatedBy,
 	)
 	if err != nil {
 		return IssueLink{}, err

@@ -78,10 +78,20 @@ func TestAuthStoreOperatorTokensAudit(t *testing.T) {
 	}
 
 	adminActor := "initial-admin"
+	ciHash := auth.HashSecret("vrd_" + uuid.NewString())
 	tok, err := store.CreateToken(ctx, created.Tenant.ID, postgres.CreateTokenInput{
 		Name: "ci", ActorType: "ci", Scopes: []string{"ci:ingest"},
-		TokenHash: auth.HashSecret("vrd_" + uuid.NewString()), CreatedBy: adminActor,
+		TokenHash: ciHash, CreatedBy: adminActor,
 	}, adminActor, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredHash := auth.HashSecret("vrd_" + uuid.NewString())
+	_, err = store.CreateToken(ctx, created.Tenant.ID, postgres.CreateTokenInput{
+		Name: "expired", ActorType: "human", Scopes: []string{"admin"},
+		TokenHash: expiredHash, CreatedBy: adminActor,
+		ExpiresAt: ptrTime(time.Now().UTC().Add(-time.Hour)),
+	}, adminActor, "human")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +110,19 @@ func TestAuthStoreOperatorTokensAudit(t *testing.T) {
 		t.Fatalf("list tokens: %d err=%v", len(tokens), err)
 	}
 
+	// Expired tokens must miss like unknown hashes (timing-equalized SQL filter).
+	expiredRec, err := store.LookupTokenByHash(ctx, expiredHash)
+	if err != nil || expiredRec != nil {
+		t.Fatalf("expired lookup must miss: %#v err=%v", expiredRec, err)
+	}
+
 	if err := store.RevokeToken(ctx, created.Tenant.ID, tok.ID, adminActor, "human"); err != nil {
 		t.Fatal(err)
+	}
+	// Revoked tokens must miss like unknown hashes (timing-equalized SQL filter).
+	revokedRec, err := store.LookupTokenByHash(ctx, ciHash)
+	if err != nil || revokedRec != nil {
+		t.Fatalf("revoked lookup must miss: %#v err=%v", revokedRec, err)
 	}
 	if err := store.RevokeToken(ctx, created.Tenant.ID, tok.ID, adminActor, "human"); err != nil {
 		t.Fatalf("idempotent revoke: %v", err)

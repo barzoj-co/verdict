@@ -122,6 +122,9 @@ func TestAuthServiceCreateTenantAndToken(t *testing.T) {
 	if _, err := svc.CreateToken(context.Background(), admin, service.CreateTokenInput{Name: "x", ActorType: "human", Scopes: nil}); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected invalid scopes, got %v", err)
 	}
+	if _, err := svc.CreateToken(context.Background(), admin, service.CreateTokenInput{Name: "x", ActorType: "operator", Scopes: []string{"admin"}}); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("expected invalid actor_type operator, got %v", err)
+	}
 	empty := []uuid.UUID{}
 	if _, err := svc.CreateToken(context.Background(), admin, service.CreateTokenInput{Name: "x", ActorType: "human", Scopes: []string{"admin"}, ProjectIDs: &empty}); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected invalid empty project_ids, got %v", err)
@@ -138,10 +141,23 @@ func TestAuthServiceCreateTenantAndToken(t *testing.T) {
 	if _, err := svc.CreateToken(context.Background(), restricted, service.CreateTokenInput{Name: "same", ActorType: "human", Scopes: []string{"ci:ingest"}, ProjectIDs: &[]uuid.UUID{proj}}); err != nil {
 		t.Fatalf("restricted admin may mint subset token: %v", err)
 	}
+	emptyAllowlist := &auth.Principal{TenantID: tenantID, Name: "empty-admin", ActorType: auth.ActorHuman, Scopes: []auth.Scope{auth.ScopeAdmin}, ProjectIDs: []uuid.UUID{}}
+	if _, err := svc.CreateToken(context.Background(), emptyAllowlist, service.CreateTokenInput{Name: "wide", ActorType: "human", Scopes: []string{"admin"}}); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("empty-allowlist admin must not mint unrestricted token, got %v", err)
+	}
+	if _, err := svc.CreateToken(context.Background(), emptyAllowlist, service.CreateTokenInput{Name: "any", ActorType: "human", Scopes: []string{"admin"}, ProjectIDs: &[]uuid.UUID{proj}}); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("empty-allowlist admin must not mint any project token, got %v", err)
+	}
 
 	items, err := svc.ListTokens(context.Background(), admin, false)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("list tokens: %v %#v", err, items)
+	}
+	if _, err := svc.ListTokens(context.Background(), restricted, false); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("project-scoped admin list tokens: got %v", err)
+	}
+	if _, err := svc.ListTokens(context.Background(), emptyAllowlist, false); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("empty-allowlist admin list tokens: got %v", err)
 	}
 	if err := svc.RevokeToken(context.Background(), admin, tokenID); err != nil {
 		t.Fatal(err)
@@ -149,9 +165,15 @@ func TestAuthServiceCreateTenantAndToken(t *testing.T) {
 	if err := svc.RevokeToken(context.Background(), ro, tokenID); !errors.Is(err, service.ErrForbidden) {
 		t.Fatalf("expected forbidden revoke, got %v", err)
 	}
+	if err := svc.RevokeToken(context.Background(), restricted, tokenID); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("project-scoped admin revoke: got %v", err)
+	}
 	entries, _, err := svc.ListAuditLog(context.Background(), admin, postgres.ListAuditLogParams{Limit: 10})
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("audit: %v %#v", err, entries)
+	}
+	if _, _, err := svc.ListAuditLog(context.Background(), restricted, postgres.ListAuditLogParams{Limit: 10}); !errors.Is(err, service.ErrForbidden) {
+		t.Fatalf("project-scoped admin audit: got %v", err)
 	}
 	tenants, err := svc.ListTenants(context.Background(), false)
 	if err != nil || len(tenants) != 1 {

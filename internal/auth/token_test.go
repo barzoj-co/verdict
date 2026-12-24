@@ -61,3 +61,45 @@ func TestScopeHelpers(t *testing.T) {
 		t.Fatal("restricted token must allow listed project")
 	}
 }
+
+func TestValidateOperatorKey(t *testing.T) {
+	t.Parallel()
+	if err := auth.ValidateOperatorKey(""); err == nil {
+		t.Fatal("empty operator key must fail")
+	}
+	if err := auth.ValidateOperatorKey("   "); err == nil {
+		t.Fatal("whitespace-only operator key must fail")
+	}
+	if err := auth.ValidateOperatorKey("vrd_looks-like-api-token"); err == nil {
+		t.Fatal("vrd_-prefixed operator key must fail")
+	}
+	if err := auth.ValidateOperatorKey("  vrd_padded-like-api-token  "); err == nil {
+		t.Fatal("whitespace-padded vrd_ operator key must fail")
+	}
+	if err := auth.ValidateOperatorKey("operator-key-not-a-token"); err != nil {
+		t.Fatalf("valid operator key rejected: %v", err)
+	}
+	if err := auth.ValidateOperatorKey("  operator-key-not-a-token  "); err != nil {
+		t.Fatalf("trimmed valid operator key rejected: %v", err)
+	}
+}
+
+func TestPrincipalProjectRestrictedAndTenantWide(t *testing.T) {
+	t.Parallel()
+	admin := &auth.Principal{Scopes: []auth.Scope{auth.ScopeAdmin}}
+	if admin.ProjectRestricted() || !admin.CanAdminTenantWide() {
+		t.Fatal("nil ProjectIDs admin must be tenant-wide")
+	}
+	empty := &auth.Principal{Scopes: []auth.Scope{auth.ScopeAdmin}, ProjectIDs: []uuid.UUID{}}
+	if !empty.ProjectRestricted() || empty.CanAdminTenantWide() {
+		t.Fatal("empty ProjectIDs allowlist must be restricted and not tenant-wide")
+	}
+	proj := &auth.Principal{Scopes: []auth.Scope{auth.ScopeAdmin}, ProjectIDs: []uuid.UUID{uuid.New()}}
+	if !proj.ProjectRestricted() || proj.CanAdminTenantWide() {
+		t.Fatal("project-scoped admin must not be tenant-wide")
+	}
+	ro := &auth.Principal{Scopes: []auth.Scope{auth.ScopeAgentRO}}
+	if ro.CanAdminTenantWide() {
+		t.Fatal("non-admin must not be tenant-wide")
+	}
+}
